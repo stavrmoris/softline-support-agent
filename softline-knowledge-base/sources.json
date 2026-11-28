@@ -1,0 +1,208 @@
+{
+  "downloaded_on": "2026-11-26",
+  "entry_points": [
+    "https://store.softline.ru/delivery_info/",
+    "https://docs.softline.com/ru-ru"
+  ],
+  "help_center_sections": {
+    "https://docs.softline.com/ru-ru/id": "Softline ID",
+    "https://docs.softline.com/ru-ru/lk": "Личный кабинет «Софтлайн Цифровой Актив»",
+    "https://docs.softline.com/ru-ru/subscriptions": "Softline Подписки",
+    "https://docs.softline.com/ru-ru/vendors": "Softline Vendors",
+    "https://docs.softline.com/ru-ru/checkout": "Softline Checkout",
+    "https://docs.softline.com/ru-ru/merchant-portal": "Softline Merchant Portal",
+    "https://docs.softline.com/ru-ru/payment": "Softline Payments",
+    "https://docs.softline.com/ru-ru/allsoft": "Продажи на маркетплейсе Allsoft"
+  },
+  "sources": [
+    {
+      "source_url": "https://store.softline.ru/delivery_info/",
+      "service": "softline_store",
+      "title": "Информация об оплате и доставке",
+      "markdown_path": "articles/delivery.md",
+      "chunk_count": 26
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/id/about",
+      "service": "softline_id",
+      "title": "О сервисе",
+      "markdown_path": "articles/id__about.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/id/change-password",
+      "service": "softline_id",
+      "title": "Как изменить пароль?",
+      "markdown_path": "articles/id__change-password.md",
+      "chunk_count": 2
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/id/login",
+      "service": "softline_id",
+      "title": "Как войти в аккаунт",
+      "markdown_path": "articles/id__login.md",
+      "chunk_count": 5
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/id/password",
+      "service": "softline_id",
+      "title": "Как восстановить пароль",
+      "markdown_path": "articles/id__password.md",
+      "chunk_count": 3
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/id/registration",
+      "service": "softline_id",
+      "title": "Как зарегистрироваться",
+      "markdown_path": "articles/id__registration.md",
+      "chunk_count": 5
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/cancel-order",
+      "service": "digital_asset",
+      "title": "Отмена заказа",
+      "markdown_path": "articles/lk__cancel-order.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/change-order",
+      "service": "digital_asset",
+      "title": "Изменение счета",
+      "markdown_path": "articles/lk__change-order.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/closing-documents",
+      "service": "digital_asset",
+      "title": "Получение закрывающих документов",
+      "markdown_path": "articles/lk__closing-documents.md",
+      "chunk_count": 4
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/create-lk",
+      "service": "digital_asset",
+      "title": "Создание личного кабинета",
+      "markdown_path": "articles/lk__create-lk.md",
+      "chunk_count": 2
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/create-order",
+      "service": "digital_asset",
+      "title": "Создание заказа",
+      "markdown_path": "articles/lk__create-order.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/edo",
+      "service": "digital_asset",
+      "title": "Подключение ЭДО",
+      "markdown_path": "articles/lk__edo.md",
+      "chunk_count": 2
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/fulfillment",
+      "service": "digital_asset",
+      "title": "Ключи и дистрибутивы",
+      "markdown_path": "articles/lk__fulfillment.md",
+      "chunk_count": 4
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/invoice-statuses",
+      "service": "digital_asset",
+      "title": "Статусы счета / заказа",
+      "markdown_path": "articles/lk__invoice-statuses.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/invoices",
+      "service": "digital_asset",
+      "title": "Просмотр счетов",
+      "markdown_path": "articles/lk__invoices.md",
+      "chunk_count": 3
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/login",
+      "service": "digital_asset",
+      "title": "Авторизация",
+      "markdown_path": "articles/lk__login.md",
+      "chunk_count": 2
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/order-contact",
+      "service": "digital_asset",
+      "title": "К кому обратиться с вопросом по заказу?",
+      "markdown_path": "articles/lk__order-contact.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/products-overview",
+      "service": "digital_asset",
+      "title": "Продукты",
+      "markdown_path": "articles/lk__products-overview.md",
+      "chunk_count": 3
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/renewal",
+      "service": "digital_asset",
+      "title": "Продление лицензий",
+      "markdown_path": "articles/lk__renewal.md",
+      "chunk_count": 3
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/trial-license",
+      "service": "digital_asset",
+      "title": "Пробные лицензии",
+      "markdown_path": "articles/lk__trial-license.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/lk/view-statuses",
+      "service": "digital_asset",
+      "title": "Просмотр статуса заказа",
+      "markdown_path": "articles/lk__view-statuses.md",
+      "chunk_count": 1
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/subscriptions/accounting-documents",
+      "service": "softline_subscriptions",
+      "title": "Как получить закрывающие документы для бухгалтерии?",
+      "markdown_path": "articles/subscriptions__accounting-documents.md",
+      "chunk_count": 4
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/subscriptions/auto-renewal",
+      "service": "softline_subscriptions",
+      "title": "Как продлить подписку",
+      "markdown_path": "articles/subscriptions__auto-renewal.md",
+      "chunk_count": 6
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/subscriptions/commercial",
+      "service": "softline_subscriptions",
+      "title": "Как купить коммерческую версию подписки",
+      "markdown_path": "articles/subscriptions__commercial.md",
+      "chunk_count": 11
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/subscriptions/payment-methods",
+      "service": "softline_subscriptions",
+      "title": "Способы оплаты заказа",
+      "markdown_path": "articles/subscriptions__payment-methods.md",
+      "chunk_count": 7
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/subscriptions/prolongation",
+      "service": "softline_subscriptions",
+      "title": "Как пролонгировать подписку",
+      "markdown_path": "articles/subscriptions__prolongation.md",
+      "chunk_count": 6
+    },
+    {
+      "source_url": "https://docs.softline.com/ru-ru/subscriptions/trial",
+      "service": "softline_subscriptions",
+      "title": "Как приобрести пробную версию подписки",
+      "markdown_path": "articles/subscriptions__trial.md",
+      "chunk_count": 7
+    }
+  ]
+}

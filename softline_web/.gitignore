@@ -1,0 +1,4 @@
+/data/
+/ui/dist/
+/ui/node_modules/
+__pycache__/

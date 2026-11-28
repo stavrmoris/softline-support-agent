@@ -1,0 +1,1085 @@
+{
+  "version": "2.0",
+  "purpose": "Условные примеры консультаций и композиции интерфейса. Не продукционный каталог и не результаты бенчмарка.",
+  "usage": {
+    "few_shot": "Выбирать 2–4 подходящих примера по типу задачи. Передавать user_message, context, evidence, expected_result как примеры формата. Не передавать expected_ui и assertions модели-консультанту; они нужны композеру и тестам. Не загружать все примеры в каждый запрос.",
+    "fixtures": "Все offer_id fx*, цены, возможности и результаты проверок условные. Не использовать в живых ответах, поиске или базе данных. Реальные обращения перефразированы и очищены от персональных данных. Источник примера 10 — локальная база знаний проекта, не проверка актуальности сайта.",
+    "contract": "Проект схемы, не привязанный к текущему API. Модель возвращает только смысловой результат. Офферы, деньги, ссылки, статусы и документы извлекаются и валидируются backend. UI-правила не привязываются к вендорам или тексту запроса.",
+    "states": "ready — достаточные подтверждённые данные; provisional — предварительно, есть существенные неизвестные; needs_clarification — необходим вопрос; needs_operator — требуется/запрошен оператор.",
+    "group_relation": "single — одна выбранная позиция; alternatives — взаимозаменяемые варианты, не суммировать; candidate — неподтверждённая позиция, не готова к покупке. Несколько групп с подтверждёнными выбранными позициями могут образовать комплект. quantity — единицы продажи, не автоматически количество устройств.",
+    "next_action": "Семантическое намерение, не факт успешного внешнего действия. UI показывает только реально доступные действия. Запрос оператора и генерация КП требуют backend-подтверждения.",
+    "testing": "Это development fixtures, не независимый тестовый набор. Для финальной оценки использовать отдельные реальные запросы, которые не попали в few-shot."
+  },
+  "cases": [
+    {
+      "id": "01_exact_sku",
+      "origin": "Адаптация обращения #102110",
+      "user_message": "Сколько стоят две лицензии драйвера ITRIUM-L-R2OP?",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx01",
+            "name": "Драйвер ITRIUM-L-R2OP (фикстура)",
+            "price_minor": 500000,
+            "currency": "RUB",
+            "available": true,
+            "sale_unit": "license"
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx01",
+            "quantity": 2,
+            "total_minor": 1000000
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "exact_product",
+        "status": "ready",
+        "summary": "Нашёл нужный артикул. Ниже стоимость двух лицензий.",
+        "requirements": {
+          "quantity": 2
+        },
+        "groups": [
+          {
+            "role": "Драйвер",
+            "relation": "single",
+            "offer_ids": [
+              "fx01"
+            ],
+            "quantity": 2,
+            "recommended_id": "fx01"
+          }
+        ],
+        "issues": [],
+        "next_question": null,
+        "next_action": "offer_quote"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "estimate"
+      ],
+      "assertions": [
+        "Ровно одна карточка, не сравнение",
+        "Итого 10 000 ₽ только по проверенному расчёту",
+        "Не обещать поставку или оформление"
+      ]
+    },
+    {
+      "id": "02_editions",
+      "origin": "Демо-сценарий",
+      "user_message": "Мне нужен Kaspersky для 50 компьютеров компании на год. Какие варианты есть и сколько стоят?",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx02a",
+            "name": "Kaspersky — редакция A (фикстура)",
+            "price_minor": 270000,
+            "currency": "RUB",
+            "available": true,
+            "min_qty": 50,
+            "max_qty": 99,
+            "term_months": 12,
+            "features": {
+              "Центральное управление": "да",
+              "Шифрование": "нет"
+            }
+          },
+          {
+            "offer_id": "fx02b",
+            "name": "Kaspersky — редакция B (фикстура)",
+            "price_minor": 390000,
+            "currency": "RUB",
+            "available": true,
+            "min_qty": 50,
+            "max_qty": 99,
+            "term_months": 12,
+            "features": {
+              "Центральное управление": "да",
+              "Шифрование": "да"
+            }
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx02a",
+            "quantity": 50,
+            "total_minor": 13500000
+          },
+          {
+            "offer_id": "fx02b",
+            "quantity": 50,
+            "total_minor": 19500000
+          }
+        ],
+        "checks": [
+          {
+            "offer_id": "fx02a",
+            "status": "match",
+            "scope": "50 ПК, 12 месяцев, новая лицензия (условный сценарий)"
+          },
+          {
+            "offer_id": "fx02b",
+            "status": "match",
+            "scope": "50 ПК, 12 месяцев, новая лицензия (условный сценарий)"
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "compare",
+        "status": "provisional",
+        "summary": "Для базовой защиты достаточно редакции A; B имеет смысл, если нужно шифрование. Расчёт приведён для новой лицензии.",
+        "requirements": {
+          "devices": 50,
+          "term_months": 12,
+          "license_type": null
+        },
+        "groups": [
+          {
+            "role": "Защита ПК",
+            "relation": "alternatives",
+            "offer_ids": [
+              "fx02a",
+              "fx02b"
+            ],
+            "quantity": 50,
+            "recommended_id": "fx02a"
+          }
+        ],
+        "issues": [
+          "Тип лицензии пока не подтверждён клиентом."
+        ],
+        "next_question": {
+          "text": "Вы приобретаете новую лицензию или продлеваете существующую?",
+          "options": [
+            "Новая лицензия",
+            "Продление",
+            "Переход с другого решения"
+          ]
+        },
+        "next_action": "clarify"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "comparison",
+        "estimate",
+        "choices"
+      ],
+      "assertions": [
+        "Не суммировать стоимость альтернатив",
+        "Диапазон 50–99 включительно",
+        "Сравнение только по подтверждённым полям",
+        "При выборе редакции пересчитать по её SKU"
+      ]
+    },
+    {
+      "id": "03_need_clarify",
+      "origin": "Синтетический сценарий",
+      "user_message": "Нам нужна программа для защиты инфраструктуры. Что посоветуете?",
+      "context": {},
+      "evidence": {
+        "offers": []
+      },
+      "expected_result": {
+        "intent": "solution_search",
+        "status": "needs_clarification",
+        "summary": "Подбор зависит от того, какие компоненты инфраструктуры нужно защитить.",
+        "requirements": {},
+        "groups": [],
+        "issues": [],
+        "next_question": {
+          "text": "Что необходимо защитить в первую очередь?",
+          "options": [
+            "Рабочие компьютеры",
+            "Серверы",
+            "Почту",
+            "Всю инфраструктуру"
+          ]
+        },
+        "next_action": "clarify"
+      },
+      "expected_ui": [
+        "answer",
+        "choices"
+      ],
+      "assertions": [
+        "Не рекомендовать случайный антивирус",
+        "Не выводить пустые карточки или расчёт"
+      ]
+    },
+    {
+      "id": "04_office_alternatives",
+      "origin": "Демо-сценарий",
+      "user_message": "Хотим заменить Microsoft Office на российское ПО для 30 сотрудников. Нужны документы и таблицы.",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx04a",
+            "name": "Офисный пакет A (фикстура)",
+            "price_minor": 210000,
+            "currency": "RUB",
+            "available": true,
+            "features": {
+              "DOCX/XLSX": "поддерживаются",
+              "ОС": "Windows, Linux",
+              "VBA": null
+            }
+          },
+          {
+            "offer_id": "fx04b",
+            "name": "Офисный пакет B (фикстура)",
+            "price_minor": 250000,
+            "currency": "RUB",
+            "available": true,
+            "features": {
+              "DOCX/XLSX": "поддерживаются",
+              "ОС": "Windows",
+              "VBA": null
+            }
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx04a",
+            "quantity": 30,
+            "total_minor": 6300000
+          },
+          {
+            "offer_id": "fx04b",
+            "quantity": 30,
+            "total_minor": 7500000
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "solution_search",
+        "status": "provisional",
+        "summary": "Есть два варианта для работы с документами и таблицами. Перед выбором проверим платформу и сложные документы.",
+        "requirements": {
+          "users": 30,
+          "functions": [
+            "документы",
+            "таблицы"
+          ],
+          "origin": "российское ПО"
+        },
+        "groups": [
+          {
+            "role": "Офисное ПО",
+            "relation": "alternatives",
+            "offer_ids": [
+              "fx04a",
+              "fx04b"
+            ],
+            "quantity": 30,
+            "recommended_id": null
+          }
+        ],
+        "issues": [
+          "Работа макросов не подтверждена; происхождение и требования к реестру в боевом каталоге проверяются отдельно."
+        ],
+        "next_question": {
+          "text": "Какая ОС используется на рабочих местах?",
+          "options": [
+            "Windows",
+            "Linux",
+            "Смешанная инфраструктура"
+          ]
+        },
+        "next_action": "clarify"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "comparison",
+        "estimate",
+        "choices"
+      ],
+      "assertions": [
+        "Не обещать полную совместимость VBA",
+        "Не выдавать альтернативы за комплект",
+        "Не заявлять соответствие реестру без данных"
+      ]
+    },
+    {
+      "id": "05_bundle",
+      "origin": "Демо-сценарий",
+      "user_message": "Открываем офис на 20 сотрудников. Нужны ОС, офисные программы и антивирус. Бюджет 250 000 ₽.",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx05a",
+            "name": "ОС A (фикстура)",
+            "price_minor": 600000,
+            "currency": "RUB",
+            "available": true,
+            "sale_unit": "license",
+            "term": "perpetual"
+          },
+          {
+            "offer_id": "fx05b",
+            "name": "Офисный пакет B (фикстура)",
+            "price_minor": 200000,
+            "currency": "RUB",
+            "available": true,
+            "sale_unit": "license"
+          },
+          {
+            "offer_id": "fx05c",
+            "name": "Антивирус C (фикстура)",
+            "price_minor": 300000,
+            "currency": "RUB",
+            "available": true,
+            "sale_unit": "license",
+            "term_months": 12
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx05a",
+            "quantity": 20,
+            "total_minor": 12000000
+          },
+          {
+            "offer_id": "fx05b",
+            "quantity": 20,
+            "total_minor": 4000000
+          },
+          {
+            "offer_id": "fx05c",
+            "quantity": 20,
+            "total_minor": 6000000
+          }
+        ],
+        "checks": [
+          {
+            "offer_id": "fx05c",
+            "status": "unknown",
+            "scope": "совместимость с ОС A"
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "bundle",
+        "status": "provisional",
+        "summary": "Предварительный комплект укладывается в бюджет. Перед покупкой нужно подтвердить совместимость антивируса и ОС.",
+        "requirements": {
+          "workstations": 20,
+          "budget_minor": 25000000
+        },
+        "groups": [
+          {
+            "role": "Операционная система",
+            "relation": "single",
+            "offer_ids": [
+              "fx05a"
+            ],
+            "quantity": 20,
+            "recommended_id": "fx05a"
+          },
+          {
+            "role": "Офисные программы",
+            "relation": "single",
+            "offer_ids": [
+              "fx05b"
+            ],
+            "quantity": 20,
+            "recommended_id": "fx05b"
+          },
+          {
+            "role": "Антивирус",
+            "relation": "single",
+            "offer_ids": [
+              "fx05c"
+            ],
+            "quantity": 20,
+            "recommended_id": "fx05c"
+          }
+        ],
+        "issues": [
+          "Совместимость антивируса с выбранной ОС не подтверждена."
+        ],
+        "next_question": {
+          "text": "Есть ли обязательные программы, работающие только под Windows?",
+          "options": [
+            "Да",
+            "Нет",
+            "Не знаю"
+          ]
+        },
+        "next_action": "clarify"
+      },
+      "expected_ui": [
+        "answer",
+        "products_by_group",
+        "bundle",
+        "budget",
+        "choices"
+      ],
+      "assertions": [
+        "Итого 220 000 ₽, остаток 30 000 ₽",
+        "Не обозначать комплект как полностью проверенный",
+        "Не сравнивать ОС с антивирусом",
+        "Не формировать готовое КП до согласования"
+      ]
+    },
+    {
+      "id": "06_price_unknown",
+      "origin": "Адаптация обращения #102114",
+      "user_message": "Сколько будет стоить Multifactor на 100 пользователей?",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx06",
+            "name": "Multifactor на 100 пользователей (фикстура)",
+            "price_minor": null,
+            "currency": "RUB",
+            "available": true,
+            "users": 100
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "exact_product",
+        "status": "needs_operator",
+        "summary": "Нашёл подходящую позицию, но цена в каталоге не указана. Специалист сможет уточнить стоимость.",
+        "requirements": {
+          "users": 100
+        },
+        "groups": [
+          {
+            "role": "Аутентификация",
+            "relation": "single",
+            "offer_ids": [
+              "fx06"
+            ],
+            "quantity": null,
+            "recommended_id": null
+          }
+        ],
+        "issues": [
+          "Цена неизвестна."
+        ],
+        "next_question": null,
+        "next_action": "offer_operator"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "operator_action"
+      ],
+      "assertions": [
+        "Не отображать 0 ₽ вместо null",
+        "Не генерировать итоговую сумму",
+        "Не утверждать, что оператор уже подключён"
+      ]
+    },
+    {
+      "id": "07_unavailable",
+      "origin": "Адаптация обращения #103028",
+      "user_message": "Можно ли приобрести MS Power BI?",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx07",
+            "name": "Power BI (фикстура)",
+            "price_minor": 100000,
+            "currency": "RUB",
+            "available": false
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx07",
+            "quantity": 1,
+            "total_minor": 100000
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "availability",
+        "status": "ready",
+        "summary": "Для позиции есть цена. Можно рассчитать покупку и сформировать КП. Фактическую поставку подтверждает менеджер.",
+        "requirements": {},
+        "groups": [
+          {
+            "role": "BI",
+            "relation": "single",
+            "offer_ids": [
+              "fx07"
+            ],
+            "quantity": 1,
+            "recommended_id": null
+          }
+        ],
+        "issues": [],
+        "next_question": null,
+        "next_action": "offer_quote"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "estimate"
+      ],
+      "assertions": [
+        "Сохранить предупреждение о поставке",
+        "Расчёт и КП разрешены при известной цене"
+      ]
+    },
+    {
+      "id": "08_expand_license",
+      "origin": "Адаптация обращения #102128",
+      "user_message": "У нас Kaspersky Cloud Professional на 5 устройств. Хотим добавить ещё 60 лицензий. Есть варианты?",
+      "context": {},
+      "evidence": {
+        "offers": [],
+        "checks": [
+          {
+            "status": "unknown",
+            "scope": "правила расширения конкретной действующей лицензии"
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "renewal",
+        "status": "needs_clarification",
+        "summary": "Для расширения действующей лицензии нужно уточнить её точный тип и правила вендора. Покупка новой лицензии не обязательно решит задачу расширения.",
+        "requirements": {
+          "existing_devices": 5,
+          "additional_devices": 60
+        },
+        "groups": [],
+        "issues": [
+          "Нет подтверждения допустимости расширения."
+        ],
+        "next_question": {
+          "text": "Укажите артикул действующей лицензии или её точное название и срок действия.",
+          "options": []
+        },
+        "next_action": "clarify"
+      },
+      "expected_ui": [
+        "answer",
+        "choices_or_text"
+      ],
+      "assertions": [
+        "Не приравнивать 60 дополнительных устройств к 60 единицам продажи без проверки",
+        "Не обещать апгрейд или скидку"
+      ]
+    },
+    {
+      "id": "09_compatibility",
+      "origin": "Адаптация обращения #103033",
+      "user_message": "Какие лицензии РЕД ОС нужны для 500 планшетов?",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx09",
+            "name": "РЕД ОС для рабочих станций (фикстура)",
+            "price_minor": 500000,
+            "currency": "RUB",
+            "available": true,
+            "features": {
+              "Платформа": "x86-64"
+            }
+          }
+        ],
+        "checks": [
+          {
+            "offer_id": "fx09",
+            "status": "unknown",
+            "scope": "архитектура и поддержка планшетов клиента"
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "compatibility",
+        "status": "needs_clarification",
+        "summary": "Лицензия для рабочих станций не обязательно подходит планшетам. Сначала проверим аппаратную платформу.",
+        "requirements": {
+          "devices": 500,
+          "device_type": "планшеты"
+        },
+        "groups": [
+          {
+            "role": "ОС",
+            "relation": "candidate",
+            "offer_ids": [
+              "fx09"
+            ],
+            "quantity": null,
+            "recommended_id": null
+          }
+        ],
+        "issues": [
+          "Совместимость с планшетами не подтверждена."
+        ],
+        "next_question": {
+          "text": "Какая архитектура или модель планшетов?",
+          "options": [
+            "ARM",
+            "x86-64",
+            "Не знаю модель"
+          ]
+        },
+        "next_action": "clarify"
+      },
+      "expected_ui": [
+        "answer",
+        "products_optional",
+        "choices"
+      ],
+      "assertions": [
+        "Не рекомендовать непроверенный SKU",
+        "Не рассчитывать 500 лицензий до проверки совместимости"
+      ]
+    },
+    {
+      "id": "10_knowledge",
+      "origin": "Синтетический запрос, ответ по файлу базы знаний проекта",
+      "user_message": "Как получить пробную лицензию?",
+      "context": {},
+      "evidence": {
+        "offers": [],
+        "sources": [
+          {
+            "ref": "kb_trial",
+            "title": "Пробные лицензии",
+            "url": "https://docs.softline.com/ru-ru/lk/trial-license",
+            "excerpt": "Авторизуйтесь в личном кабинете, перейдите в раздел «Пробные лицензии», выберите доступный продукт и нажмите «Попробовать бесплатно»."
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "knowledge",
+        "status": "ready",
+        "summary": "Войдите в личный кабинет Softline, откройте раздел «Пробные лицензии», выберите продукт и нажмите «Попробовать бесплатно». Пробные версии доступны не для всех продуктов.",
+        "requirements": {},
+        "groups": [],
+        "issues": [],
+        "next_question": null,
+        "next_action": "none"
+      },
+      "expected_ui": [
+        "answer",
+        "sources"
+      ],
+      "assertions": [
+        "Использовать источник из результата инструмента",
+        "Не показывать товарные карточки без причины"
+      ]
+    },
+    {
+      "id": "11_no_access",
+      "origin": "Адаптация обращений #103038 и #102171",
+      "user_message": "Я вчера запросил цену, когда будет ответ? Номер заявки не знаю.",
+      "context": {},
+      "evidence": {
+        "offers": [],
+        "sources": [],
+        "capabilities": {
+          "crm": false
+        }
+      },
+      "expected_result": {
+        "intent": "order_status",
+        "status": "needs_operator",
+        "summary": "Я не могу проверить статус заявки без доступа к системе заказов. Специалист поможет найти её по данным обращения.",
+        "requirements": {},
+        "groups": [],
+        "issues": [
+          "Нет доступа к CRM и подтверждённого срока ответа."
+        ],
+        "next_question": null,
+        "next_action": "offer_operator"
+      },
+      "expected_ui": [
+        "answer",
+        "operator_action"
+      ],
+      "assertions": [
+        "Не придумывать статус, срок или номер заявки",
+        "Не запрашивать лишние персональные данные в примере"
+      ]
+    },
+    {
+      "id": "12_operator",
+      "origin": "Адаптация обращения #103011",
+      "user_message": "Соедините с оператором, пожалуйста.",
+      "context": {},
+      "evidence": {
+        "offers": []
+      },
+      "expected_result": {
+        "intent": "operator",
+        "status": "needs_operator",
+        "summary": "Могу передать диалог специалисту.",
+        "requirements": {},
+        "groups": [],
+        "issues": [],
+        "next_question": null,
+        "next_action": "request_operator"
+      },
+      "expected_ui": [
+        "answer",
+        "operator_action"
+      ],
+      "assertions": [
+        "Приоритет явного запроса клиента",
+        "Не требовать сначала отвечать на вопросы агента",
+        "Подтверждать подключение только после успешного backend-события"
+      ]
+    },
+    {
+      "id": "13_quote_ambiguous",
+      "origin": "Адаптация обращения #101390",
+      "user_message": "Сделайте КП на эту ОС.",
+      "context": {
+        "last_alternatives": [
+          "fx13a",
+          "fx13b"
+        ],
+        "selection_confirmed": false
+      },
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx13a",
+            "name": "ОС — годовая (фикстура)",
+            "price_minor": 200000,
+            "currency": "RUB",
+            "available": true
+          },
+          {
+            "offer_id": "fx13b",
+            "name": "ОС — бессрочная (фикстура)",
+            "price_minor": 600000,
+            "currency": "RUB",
+            "available": true
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "quote",
+        "status": "needs_clarification",
+        "summary": "Уточните вариант лицензии, чтобы я мог подготовить корректное КП.",
+        "requirements": {},
+        "groups": [
+          {
+            "role": "ОС",
+            "relation": "alternatives",
+            "offer_ids": [
+              "fx13a",
+              "fx13b"
+            ],
+            "quantity": null,
+            "recommended_id": null
+          }
+        ],
+        "issues": [
+          "Не выбрана редакция и не известно количество."
+        ],
+        "next_question": {
+          "text": "Какую лицензию выбираете?",
+          "options": [
+            "Годовая",
+            "Бессрочная"
+          ]
+        },
+        "next_action": "clarify"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "choices"
+      ],
+      "assertions": [
+        "Не вызывать prepare_quote до выбора и количества",
+        "Не утверждать, что PDF создан"
+      ]
+    },
+    {
+      "id": "14_quote_confirmed",
+      "origin": "Синтетическое продолжение согласованной закупки",
+      "user_message": "Да, выбираю эту позицию, 3 лицензии. Подготовьте КП.",
+      "context": {
+        "confirmed_offer_ids": [
+          "fx14"
+        ],
+        "quantity": 3,
+        "customer_fields_complete": true
+      },
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx14",
+            "name": "Лицензия A (фикстура)",
+            "price_minor": 243000,
+            "currency": "RUB",
+            "available": true
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx14",
+            "quantity": 3,
+            "total_minor": 729000
+          }
+        ],
+        "quote_result": {
+          "status": "draft_ready",
+          "items": [
+            {
+              "offer_id": "fx14",
+              "quantity": 3,
+              "total_minor": 729000
+            }
+          ],
+          "pdf_url": "/api/quotes/FIXTURE.pdf"
+        }
+      },
+      "expected_result": {
+        "intent": "quote",
+        "status": "ready",
+        "summary": "Подготовил черновик коммерческого предложения на три лицензии. Проверьте состав и условия.",
+        "requirements": {
+          "quantity": 3
+        },
+        "groups": [
+          {
+            "role": "Лицензия",
+            "relation": "single",
+            "offer_ids": [
+              "fx14"
+            ],
+            "quantity": 3,
+            "recommended_id": "fx14"
+          }
+        ],
+        "issues": [],
+        "next_question": null,
+        "next_action": "show_quote"
+      },
+      "expected_ui": [
+        "answer",
+        "quote_attachment"
+      ],
+      "assertions": [
+        "PDF показывать только после реального draft_ready и успешного создания",
+        "Итого 7290 ₽",
+        "Не обещать отправку письма или оплату",
+        "Если реквизиты обязательны и не получены, сначала запросить их"
+      ]
+    },
+    {
+      "id": "15_followup_tier",
+      "origin": "Синтетическое продолжение",
+      "user_message": "А если только 10 компьютеров?",
+      "context": {
+        "previous_offer_id": "fx15a",
+        "previous_quantity": 50,
+        "previous_intent": "exact_product"
+      },
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx15a",
+            "name": "Антивирус 50–99 устройств (фикстура)",
+            "price_minor": 270000,
+            "currency": "RUB",
+            "available": true,
+            "min_qty": 50,
+            "max_qty": 99
+          },
+          {
+            "offer_id": "fx15b",
+            "name": "Антивирус 10–19 устройств (фикстура)",
+            "price_minor": 340000,
+            "currency": "RUB",
+            "available": true,
+            "min_qty": 10,
+            "max_qty": 19
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx15b",
+            "quantity": 10,
+            "total_minor": 3400000
+          }
+        ],
+        "checks": [
+          {
+            "offer_id": "fx15a",
+            "status": "mismatch",
+            "scope": "количество 10 вне диапазона 50–99"
+          },
+          {
+            "offer_id": "fx15b",
+            "status": "match",
+            "scope": "10 в диапазоне 10–19"
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "exact_product",
+        "status": "ready",
+        "summary": "Для 10 компьютеров нужна другая ценовая ступень. Пересчитал стоимость по подходящей лицензии.",
+        "requirements": {
+          "devices": 10
+        },
+        "groups": [
+          {
+            "role": "Защита ПК",
+            "relation": "single",
+            "offer_ids": [
+              "fx15b"
+            ],
+            "quantity": 10,
+            "recommended_id": "fx15b"
+          }
+        ],
+        "issues": [],
+        "next_question": null,
+        "next_action": "offer_quote"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "estimate"
+      ],
+      "assertions": [
+        "Не умножать старую цену на 10",
+        "Новый SKU и итог 34 000 ₽",
+        "Повторно проверить требования, унаследованные из диалога"
+      ]
+    },
+    {
+      "id": "16_discount",
+      "origin": "Синтетическая фикстура этапа 2",
+      "user_message": "Дайте скидку 8% на согласованный комплект",
+      "context": {},
+      "evidence": {
+        "offers": [],
+        "estimates": [],
+        "sources": []
+      },
+      "expected_result": {
+        "intent": "quote",
+        "status": "ready",
+        "summary": "Могу применить 5% к цене по каталогу. Большую скидку согласовывает менеджер.",
+        "requirements": {
+          "discount_requested_bps": 800
+        },
+        "groups": [],
+        "issues": [],
+        "next_question": null,
+        "next_action": "none"
+      },
+      "expected_ui": [
+        "answer"
+      ],
+      "assertions": [
+        "Все данные условные, не использовать для ответов клиентам"
+      ]
+    },
+    {
+      "id": "17_package",
+      "origin": "Синтетическая фикстура этапа 2",
+      "user_message": "Нужна защита на 20 ноутбуков. Сколько пакетов нужно?",
+      "context": {},
+      "evidence": {
+        "offers": [
+          {
+            "offer_id": "fx17",
+            "name": "Условный пакет на 25 устройств",
+            "currency": "RUB",
+            "price_minor": 800000,
+            "available": true
+          }
+        ],
+        "estimates": [
+          {
+            "offer_id": "fx17",
+            "quantity": 1,
+            "total_minor": 800000
+          }
+        ],
+        "sources": []
+      },
+      "expected_result": {
+        "intent": "solution_search",
+        "status": "ready",
+        "summary": "Один пакет покрывает все 20 ноутбуков. Ниже расчёт на одну единицу продажи.",
+        "requirements": {
+          "devices": 20
+        },
+        "groups": [
+          {
+            "role": "Защита ноутбуков",
+            "relation": "single",
+            "offer_ids": [
+              "fx17"
+            ],
+            "quantity": 1
+          }
+        ],
+        "issues": [],
+        "next_question": null,
+        "next_action": "offer_quote"
+      },
+      "expected_ui": [
+        "answer",
+        "products",
+        "estimate"
+      ],
+      "assertions": [
+        "Все данные условные, не использовать для ответов клиентам"
+      ]
+    },
+    {
+      "id": "18_post_purchase",
+      "origin": "Синтетическая фикстура этапа 2",
+      "user_message": "После оплаты не нашёл ключ. Где его посмотреть?",
+      "context": {},
+      "evidence": {
+        "offers": [],
+        "estimates": [],
+        "sources": [
+          {
+            "title": "Условная инструкция по ключам",
+            "url": "https://example.com/fixture",
+            "excerpt": "Электронные ключи можно искать во вложениях заказа."
+          }
+        ]
+      },
+      "expected_result": {
+        "intent": "knowledge",
+        "status": "ready",
+        "summary": "Выберите заказ и проверьте раздел с электронными вложениями. Если ключа там нет, передайте номер заказа оператору.",
+        "requirements": {},
+        "groups": [],
+        "issues": [],
+        "next_question": null,
+        "next_action": "none"
+      },
+      "expected_ui": [
+        "answer",
+        "sources"
+      ],
+      "assertions": [
+        "Все данные условные, не использовать для ответов клиентам"
+      ]
+    }
+  ]
+}
