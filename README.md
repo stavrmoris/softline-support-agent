@@ -56,15 +56,15 @@ softline_catalog/.venv/bin/python -m softline_catalog.semantic
 
 ### 3. Настроить модель и войти в кабинет
 
-Создайте в корне файл `.env` и заполните ключ и пароль. Кавычки нужны для значений с пробелами. Файл исключён из Git.
+Создайте в корне файл `.env` и укажите ключ API модели. Пример ниже создаёт тестовый аккаунт оператора для локального демо. Кавычки нужны для значений с пробелами. Файл исключён из Git.
 
 ```dotenv
 SOFTLINE_LLM_BASE_URL=https://deepcode.ci.nsu.ru/api
 SOFTLINE_LLM_MODEL=qwen3.8-flash-next
 SOFTLINE_LLM_API_KEY=''
 
-SOFTLINE_OPERATOR_LOGIN=operator
-SOFTLINE_OPERATOR_PASSWORD=''
+SOFTLINE_OPERATOR_LOGIN=operator-demo
+SOFTLINE_OPERATOR_PASSWORD='SoftlineDemo2026'
 SOFTLINE_OPERATOR_NAME='Специалист Softline'
 SOFTLINE_OPERATIONS_DB=softline_web/data/operations.sqlite3
 
@@ -89,7 +89,9 @@ sh softline_web/run.sh
 | Проверка API | [127.0.0.1:8765/api/meta](http://127.0.0.1:8765/api/meta) |
 | Демо-витрина | [127.0.0.1:8780](http://127.0.0.1:8780/) после запуска отдельного сервера |
 
-Аккаунт оператора создаётся при запуске с заполненными логином и паролем. В `/api/meta` видны имя модели и метаданные каталога. Доступ к самой модели проверяется запросом в чате.
+**Тестовый вход в кабинет** — логин `operator-demo`, пароль `SoftlineDemo2026`. Аккаунт создаётся при запуске с настройками из примера. Если стенд доступен извне, задайте собственный пароль.
+
+В `/api/meta` видны имя модели и метаданные каталога. Доступ к самой модели проверяется запросом в чате.
 
 **Витрина** использует тот же локальный каталог. Для её запуска откройте второй терминал в корне проекта и выполните `PORT=8780 python3 softline_store_demo/server.py`. [Подробнее о витрине](softline_store_demo/README.md)
 
