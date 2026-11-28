@@ -1,13 +1,11 @@
 """Resolve explicit requests for draft offers without guessing an edition or quantity."""
 import re
 
-from softline_agent.licensing import individually_licensed
+from softline_catalog.licensing import requested_quantities, sale_units_for
 from softline_catalog.catalog import normalize
-from softline_web.recommendations import user_quantities
 
 QUOTE = re.compile(r"\bкп\b|коммерческ\w+\s+предложени\w+")
-ACTION = re.compile(r"сдела|сформир|подготов|пришл|пришли|отправ|сгенер|оформ|состав|хочу|нужн|можно|дай")
-QUANTITY = re.compile(r"\b(\d{1,6})\s*(?:шт\b|штук\w*|лицензи\w*|устройств\w*|компьютер\w*|пк\b|рабоч\w+\s+мест|пользовател\w*)")
+ACTION = re.compile(r"сдела|сформир|подготов|пришл|присл|отправ|сгенер|оформ|состав|хочу|нужн|можно|дай")
 
 
 def quote_requested(text):
@@ -17,8 +15,16 @@ def quote_requested(text):
 
 
 def quote_quantity(text):
-    matches = QUANTITY.findall(normalize(text))
-    return int(matches[0]) if len(matches) == 1 else None
+    counts = requested_quantities(text)
+    return counts[0][1] if len(counts) == 1 else None
+
+
+def quote_sale_units(record, text):
+    counts = requested_quantities(text)
+    if len(counts) != 1:
+        return None
+    dimension, quantity = counts[0]
+    return quantity if dimension == "sale" else sale_units_for(record, quantity, dimension)
 
 
 def quote_selection(options, text):
@@ -44,6 +50,17 @@ def quote_selection(options, text):
 
 
 
+def quote_is_compound(text):
+    return bool(re.search(r"совместим|поддержива|сравни|чем отлич|како[йея] диапазон|"
+                          r"на сколько|какие (?:условия|ограничения)|подойд[её]т|"
+                          r"выстав\w* сч[её]т|как (?:установ|оплат|получ)", text, re.I))
+
+
+def invoice_requested(text):
+    return bool(re.search(r"\b(?:выстав\w*|сформир\w*|оформ\w*|подготов\w*|пришл\w*|присл\w*|"
+                          r"отправ\w*|нужен|дайте)\s+(?:мне\s+)?сч[её]т\b", text, re.I))
+
+
 def quote_lines(records, message):
     """Match one explicitly stated quantity to each exact SKU in separate clauses."""
     if len(records) > 10:
@@ -54,10 +71,8 @@ def quote_lines(records, message):
         sku = normalize(record["sku"])
         matches = [fragment for fragment in clauses if re.search(
             r"(?<![\w-])" + re.escape(sku) + r"(?![\w-])", fragment)]
-        quantity = quote_quantity(matches[0]) if len(matches) == 1 else None
+        quantity = quote_sale_units(record, matches[0]) if len(matches) == 1 else None
         if not quantity or quantity > 100000:
-            return []
-        if quantity not in user_quantities(matches[0], sale_units_only=True) and not individually_licensed(record):
             return []
         lines.append({**record, "quantity": quantity})
     return lines

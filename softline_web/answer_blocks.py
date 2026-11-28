@@ -14,6 +14,9 @@ OPERATOR = re.compile(
     r"передал(?:и)? (?:ваш[еу]? )?(?:обращение|запрос|диалог)|"
     r"(?:запрос|обращение|диалог).{0,75}(?:передан[оа]?|направлен[оа]?)", re.I)
 QUOTE_DONE = re.compile(r"(?:кп|pdf|коммерческое предложение).{0,25}(?:отправлен|приложен|готов|сформирован)|приложил|отправил КП", re.I)
+QUOTE_ONLY_OPERATOR = re.compile(
+    r"(?:\bкп\b|коммерческ\w+\s+предложени\w+).{0,80}"
+    r"(?:только (?:через |у )?(?:специалист|менеджер)|оформля\w* (?:только )?специалист)", re.I)
 UNCONFIRMED_TOTAL = re.compile(
     r"^итогов\w* (?:сумма|стоимость).{0,80}(?:не подтвержден\w*|не рассчитан\w*)", re.I)
 
@@ -22,6 +25,9 @@ def customer_text(text, quote=None):
     text = re.sub(r"<[^>]*>", "", text)
     lines = []
     for line in text.splitlines():
+        if QUOTE_ONLY_OPERATOR.search(line):
+            line = " ".join(sentence for sentence in SENTENCE_END.split(line)
+                            if not QUOTE_ONLY_OPERATOR.search(sentence))
         if INTERNAL.search(line) or OPERATOR.search(line) or (not quote and QUOTE_DONE.search(line)):
             continue
         if MONEY_STATEMENT.search(line):

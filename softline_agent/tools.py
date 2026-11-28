@@ -1,6 +1,6 @@
 """Catalog and knowledge tools for the support agent."""
 from softline_catalog.catalog import normalize
-from softline_catalog.licensing import coverage_intervals, covers
+from softline_catalog.licensing import COVERAGE_FIELDS, coverage_intervals, covers
 from .licensing import estimate_for, quantity_limits, valid_quantity
 from .knowledge import SERVICES
 from .product_page import ProductPages
@@ -12,7 +12,7 @@ REQUIREMENTS = {
     "max_price_minor": {"type": "integer", "minimum": 0},
     "currency": {"type": "string", "enum": ["RUB"]},
     "filters": {"type": "object", "additionalProperties": TEXT, "maxProperties": 8},
-    "min_users": POSITIVE, "min_nodes": POSITIVE,
+    **dict.fromkeys(COVERAGE_FIELDS, POSITIVE),
 }
 EVIDENCE_TERMS = {"type": "array", "items": TEXT, "maxItems": 5}
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 12}
@@ -28,7 +28,7 @@ def tool(name, description, properties, required):
 
 
 TOOLS = [
-    tool("search_products", "Найти товары с фильтрами. identifier для SKU/ID, product для названия, need для потребности. min_nodes/min_users — запрошенное число мест соответствующего типа, которое должно покрываться лицензией; это не число единиц продажи. evidence_terms требуют буквального упоминания каждого термина. max_price_minor задаётся в копейках за единицу продажи.",
+    tool("search_products", "Найти товары с фильтрами. identifier для SKU/ID, product для названия, need для потребности. min_nodes/min_users/min_mailboxes/min_servers/min_installs/min_vms — запрошенное число объектов соответствующего типа, которое должно покрываться лицензией; это не число единиц продажи. evidence_terms требуют буквального упоминания каждого термина. max_price_minor задаётся в копейках за единицу продажи.",
          {"query": TEXT, "intent": {"type": "string", "enum": ["identifier", "product", "need"]},
           "limit": LIMIT, "keywords": {"type": "array", "items": TEXT, "maxItems": 8},
           "evidence_terms": EVIDENCE_TERMS, **REQUIREMENTS},
@@ -106,7 +106,7 @@ def checks_for(product, requirements):
     for key, expected in requirements.get("filters", {}).items():
         values = [value for value in params.get(normalize(key), []) if normalize(value) not in UNKNOWN_VALUES]
         check(key, expected, values or None, normalize(expected) in {normalize(x) for x in values})
-    for key, dimension in (("min_users", "users"), ("min_nodes", "nodes")):
+    for key, dimension in COVERAGE_FIELDS.items():
         if key in requirements:
             expected = requirements[key]
             bounds = coverage_intervals(product, dimension)

@@ -20,7 +20,7 @@ class CommercialTests(unittest.TestCase):
         self.product = {"offer_id": "example", "sku": "TEST-100", "name": "Пакет на 25 ПК",
                         "price_minor": 10000, "currency": "RUB", "available": False, "params": {}}
         self.request = {"items": [{"offer_id": "example", "quantity": 2}], "customer": "Тестовая организация",
-                        "inn": "1234567890", "kpp": "123456789"}
+                        "inn": "1234567894", "kpp": "123456789"}
 
     def test_priced_offer_without_stock_and_market_price_validation(self):
         tools = QuoteTools(Catalog(self.product))
@@ -34,10 +34,17 @@ class CommercialTests(unittest.TestCase):
         with pymupdf.open(stream=pdf, filetype="pdf") as doc:
             contents = doc[0].get_text()
             self.assertIn("Поставку подтверждает менеджер", contents)
-            self.assertIn("1234567890", contents)
+            self.assertIn("1234567894", contents)
             self.assertIn("190,00", contents)
         self.product["price_minor"] = None
         self.assertEqual(tools.run("prepare_quote", self.request)["error"], "price_unknown")
+
+    def test_draft_rejects_malformed_requisites(self):
+        tools = QuoteTools(Catalog(self.product))
+        for field, value, error in (("inn", "1234567890", "invalid_inn"),
+                                    ("kpp", "000000000", "invalid_kpp"),
+                                    ("customer", "  «»  ", "invalid_customer")):
+            self.assertEqual(tools.run("prepare_quote", {**self.request, field: value})["error"], error)
 
     def test_discount_is_bounded_and_uses_catalog_amount_each_time(self):
         original = estimate_for(self.product, 2)

@@ -89,6 +89,27 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual([group.offer_ids for group in result.groups], [["os"], ["cheaper"]])
         self.assertEqual(sum(row["total_minor"] for row in refined.estimates.values()), 450)
 
+    def test_bundle_uses_quantities_bound_to_each_sku(self):
+        one = offer("APP-01", name="Редактор PDF", price=100)
+        two = offer("APP-02", name="Почтовая программа", price=200)
+        result = selection(("Редактор", "APP-01"), ("Почта", "APP-02"), intent="bundle")
+        for group, wrong in zip(result.groups, (7, 2)):
+            group.quantity = wrong
+        refined = self.start([one, two], lambda *_: [], sale_quantities={2, 7},
+                             question="APP-01 — 2 шт., APP-02 — 7 шт.")
+        result = refined.run(result, {"APP-01", "APP-02"})
+        self.assertEqual([group.quantity for group in result.groups], [2, 7])
+        self.assertEqual([refined.estimates[key]["total_minor"] for key in ("APP-01", "APP-02")], [200, 1400])
+
+    def test_confirming_the_contents_of_a_package_keeps_the_requested_capacity(self):
+        one = offer("right", name="Анализатор на 40 IP-адресов")
+        two = offer("larger", name="Анализатор на 400 IP-адресов")
+        refined = self.start([one, two], lambda *_: ["right"],
+                             question="В лицензии на 40 IP-адресов есть анализатор, я правильно понимаю?")
+        result = refined.run(selection(("Анализатор", "larger")), {"larger"})
+        self.assertEqual(result.groups[0].offer_ids, ["right"])
+        self.assertEqual(refined.estimates["right"]["quantity"], 1)
+
     def test_catalog_category_prevents_antivirus_in_os_slot(self):
         bad = offer("bad", category="security")
         right = offer("right", category="operating-system")

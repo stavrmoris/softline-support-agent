@@ -5,15 +5,37 @@ from urllib.parse import urlparse, parse_qs
 import json, mimetypes, sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from softline_catalog.catalog import Catalog, offer_data, SUMMARY
+from softline_store_demo.product_details import ProductDetails
 
 ROOT = Path(__file__).resolve().parent
+FAVICON = ROOT.parent / "softline_web" / "ui" / "public" / "favicon.svg"
+PRODUCT_DETAILS = ProductDetails()
 
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, body, kind):
-        self.send_response(status); self.send_header('Content-Type', kind); self.send_header('Content-Length', str(len(body))); self.send_header('Cache-Control', 'no-store'); self.end_headers(); self.wfile.write(body)
+        self.send_response(status)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Robots-Tag', 'noindex, nofollow')
+        self.end_headers()
+        self.wfile.write(body)
     def json(self, data, status=200): self.send(status, json.dumps(data, ensure_ascii=False).encode(), 'application/json; charset=utf-8')
     def do_GET(self):
         p = urlparse(self.path); q = parse_qs(p.query)
+        if p.path.startswith('/api/products/') and p.path.endswith('/details'):
+            product_id = p.path.removeprefix('/api/products/').removesuffix('/details')
+            catalog = Catalog()
+            try:
+                offer = catalog.get_offer(product_id)
+            finally:
+                catalog.close()
+            if offer is None:
+                return self.json({'error': 'Товар не найден'}, 404)
+            details = PRODUCT_DETAILS.read(offer)
+            if details is None:
+                return self.json({'error': 'Данные Softline временно недоступны'}, 503)
+            return self.json(details)
         if p.path.startswith('/api/'):
             catalog = Catalog()
             try:
@@ -45,6 +67,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({'items':rows,'page':page,'has_more':more})
                 return self.json({'error':'Не найдено'},404)
             finally: catalog.close()
+        if p.path == "/favicon.svg":
+            return self.send(200, FAVICON.read_bytes(), "image/svg+xml")
         filename = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/logo.svg':'logo.svg','/manrope.woff2':'manrope.woff2'}.get(p.path)
         if p.path.startswith(('/product/','/catalog')): filename='index.html'
         if not filename: return self.send(404,b'Not found','text/plain')

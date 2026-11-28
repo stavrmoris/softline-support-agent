@@ -5,15 +5,19 @@ import json
 import re
 from time import monotonic
 
+from softline_agent.telemetry import model_call
 from softline_agent.agent import AgentError, ChatCompletions, tool_result_for_model
 from softline_agent.consultation import FollowUp, OfferGroup
 from softline_agent.request_scope import business_only
 from softline_agent.tools import REQUIREMENTS, checks_for, find_evidence
 from softline_catalog.catalog import normalize
-from softline_catalog.licensing import coverage_intervals, estimate_for, sale_units_for, valid_quantity
+from softline_catalog.licensing import (
+    COVERAGE_FIELDS, coverage_intervals, estimate_for, included_component, package_capacity, position_kind,
+    requested_quantities, sale_units_for, valid_quantity,
+)
 from softline_web.advice import short_name
 from softline_web.commercial import apply_discount
-from softline_web.license_selection import DEVICE_COUNT, TERM, USER_COUNT, YEAR
+from softline_web.license_selection import TERM, YEAR
 
 
 MAX_ITERATIONS = 3
@@ -46,8 +50,9 @@ def literal(text, value):
 def demand(text):
     normalized = normalize(text)
     result = {}
-    for key, pattern in (("min_nodes", DEVICE_COUNT), ("min_users", USER_COUNT)):
-        counts = {int(match[1]) for match in pattern.finditer(normalized) if int(match[1])}
+    requested = requested_quantities(normalized)
+    for key, dimension in COVERAGE_FIELDS.items():
+        counts = {value for kind, value in requested if kind == dimension and value}
         if len(counts) == 1:
             result[key] = counts.pop()
     months = {int(m[1]) * (1 if m[2].startswith("мес") else 12) for m in TERM.finditer(normalized)}
@@ -66,6 +71,8 @@ def select_facts(row, term, documents):
     """Treat explicit support or exclusion as evidence. A mention remains unknown."""
     needle = normalize(term)
     states = set()
+    if included_component(row, needle):
+        states.add(True)
     for doc in documents:
         for fact in doc.get("facts", ()):
             if type(fact.get("supported")) is bool and (
@@ -115,6 +122,7 @@ class Slot:
     dependency: list = field(default_factory=list)
     evaluated: dict = field(default_factory=dict)
     category_root: str | None = None
+    sale_quantity: int | None = None
 
 
 class Refinement:
@@ -123,10 +131,12 @@ class Refinement:
         self.offer, self.tools, self.knowledge, self.model = offer, tools, knowledge, model
         self.trace, self.now = trace, now
         self.question = question
+        self.checking_configuration = bool(re.search(
+            r"я правильно понимаю|правильно ли я понимаю|что входит|входит ли|включ[её]н ли", question, re.I))
         self.context = normalize(f"{previous} {question}")
         self.demand = demand(question)
         prior = demand(previous)
-        for key in ("min_nodes", "min_users", "filters"):
+        for key in (*COVERAGE_FIELDS, "filters"):
             if key not in self.demand and key in prior:
                 self.demand[key] = prior[key]
         if scope:
@@ -135,6 +145,7 @@ class Refinement:
         if vendor:
             self.demand["vendor"] = vendor
         self.budget, self.sale_quantities = budget, set(sale_quantities)
+        self.multiple_sale_counts = len(self.sale_quantities) > 1
         self.home_only = home_only
         self.category_path = category_path
         self.discount_bps = discount_bps
@@ -167,6 +178,29 @@ class Refinement:
                               if self.category_path and re.search(pattern, normalize(group.role))), None)
         if len(categories) == 1 and not category_root:
             constraints["category_id"] = categories.pop()
+        sale_quantity = None
+        if bundle:
+            clauses = re.split(r"[;\n]|,\s+|\s+и\s+", self.question)
+            names = {normalize(name) for key in ids if (row := self.offer(key))
+                     for name in (row.get("sku"), short_name(row["name"])) if name and len(name) >= 3}
+            scoped = [clause for clause in clauses if
+                      (category_root and any(root == category_root and re.search(pattern, normalize(clause))
+                                             for pattern, root in ROLE_CATEGORIES))
+                      or any(literal(normalize(clause), name) for name in names)]
+            if len(scoped) == 1 and any(requested_quantities(scoped[0])):
+                for field in COVERAGE_FIELDS:
+                    constraints.pop(field, None)
+                constraints.update({key: value for key, value in demand(scoped[0]).items() if key in COVERAGE_FIELDS})
+                quantities = {qty for kind, qty in requested_quantities(scoped[0]) if kind == "sale"}
+                if len(quantities) == 1:
+                    sale_quantity = quantities.pop()
+            elif len({qty for _, qty in requested_quantities(self.question)}) > 1:
+                for field in COVERAGE_FIELDS:
+                    constraints.pop(field, None)
+            constraints["filters"] = dict(demand(scoped[0]).get("filters", {})) if len(scoped) == 1 else {}
+        elif re.search(r"бессрочн|постоянн|\bperpetual\b", normalize(group.role)) and re.search(
+                r"бессрочн|постоянн|\bperpetual\b|\bлицензи\w+.{1,100}подписк", normalize(self.question)):
+            constraints["filters"].pop("Срок действия", None)
         if re.search(r"\bкоммерческ\w+\s+организац\w+\b", self.context):
             constraints["filters"]["Тип организации"] = "Коммерческая"
         if match := LICENSE.search(self.context):
@@ -204,7 +238,7 @@ class Refinement:
             constraints["evidence_terms"] = terms[:5]
         if not constraints["filters"]:
             del constraints["filters"]
-        return Slot(group, constraints, origins, ids, category_root=category_root)
+        return Slot(group, constraints, origins, ids, category_root=category_root, sale_quantity=sale_quantity)
 
     def validate(self, slot, key, dependency, *, need_price):
         row = self.offer(key)
@@ -220,8 +254,7 @@ class Refinement:
             if slot.category_root not in path:
                 checks.append(problem("category_id", slot.category_root, list(path) or None,
                                       "mismatch" if path else "unknown"))
-        if self.new_purchase and re.search(r"миграц|продлен|техподдерж|\brenewal\b|cross.grade",
-                                           normalize(row["name"])):
+        if self.new_purchase and position_kind(row) in {"renewal", "media", "support", "addon"}:
             checks.append(problem("Тип лицензии", "новая закупка", row["name"], "mismatch"))
         terms = list(dict.fromkeys([*slot.constraints.get("evidence_terms", ()), *dependency]))
         docs = self.source_docs.get(key, ())
@@ -229,11 +262,16 @@ class Refinement:
             status, actual = select_facts(row, term, docs)
             checks.append(problem("text_evidence", term, actual, status))
 
-        quantity = slot.group.quantity if slot.group.quantity in self.sale_quantities else None
+        quantity = slot.sale_quantity
+        if quantity is None and not self.multiple_sale_counts and slot.group.quantity in self.sale_quantities:
+            quantity = slot.group.quantity
         quantities = []
-        for field, dimension in (("min_nodes", "nodes"), ("min_users", "users")):
+        for field, dimension in COVERAGE_FIELDS.items():
             requested = slot.constraints.get(field)
             if requested is not None and coverage_intervals(row, dimension):
+                capacity = package_capacity(row, dimension)
+                if self.checking_configuration and capacity is not None and capacity != requested:
+                    checks.append(problem(field, requested, capacity, "mismatch"))
                 quantities.append(sale_units_for(row, requested, dimension))
         known_quantities = {value for value in quantities if value is not None}
         if quantity is None and len(known_quantities) == 1:
@@ -242,9 +280,14 @@ class Refinement:
             quantity = self.failed_estimates[key]
         if quantity is not None and not valid_quantity(row, quantity):
             checks.append(problem("sale_quantity", quantity, status="mismatch"))
-        if need_price and quantity is None and any(field in slot.constraints for field in ("min_nodes", "min_users")):
+        unresolved_quantity = quantity is None and (
+            self.multiple_sale_counts or any(field in slot.constraints for field in COVERAGE_FIELDS))
+        if need_price and unresolved_quantity:
             checks.append(problem("sale_units", "единицы продажи для требуемого числа мест"))
-        estimate = estimate_for(row, quantity if quantity is not None else 1) if quantity is not None or need_price else None
+        estimate = (estimate_for(row, quantity if quantity is not None else 1)
+                    if quantity is not None or need_price and not unresolved_quantity else None)
+        if position_kind(row) == "media" and any(field in slot.constraints for field in COVERAGE_FIELDS):
+            estimate = None
         if need_price and estimate is None and not any(check["status"] == "mismatch" for check in checks):
             checks.append(problem("price", "расчёт по каталогу"))
         return [check for check in checks if check["status"] != "match"], estimate
@@ -382,9 +425,9 @@ class Refinement:
         self.calls += 1
         try:
             if isinstance(self.model, ChatCompletions):
-                result = self.model.complete(messages, [], timeout=min(6, self.deadline - self.now()))
+                result = model_call(self.model, "refine_search", messages, [], timeout=min(6, self.deadline - self.now()))
             else:
-                result = self.model.complete(messages, [])
+                result = model_call(self.model, "refine_search", messages, [])
             value = json.loads(re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", result["content"]))
             queries = value.get("queries") if isinstance(value, dict) else None
         except (AgentError, KeyError, TypeError, ValueError, StopIteration):
@@ -422,7 +465,7 @@ class Refinement:
                 if self.exhausted():
                     return
                 fields = {item["requirement"] for item in reasons}
-                if fields & {"min_nodes", "min_users", "sale_quantity"} and key not in slot.family_attempts:
+                if fields & {*COVERAGE_FIELDS, "sale_quantity"} and key not in slot.family_attempts:
                     slot.family_attempts.add(key)
                     origin = self.rows.get(key)
                     if origin and origin.get("group_id") and origin["group_id"] not in families:
@@ -546,7 +589,15 @@ class Refinement:
             self.validate_all(slots, iteration, bundle)
         picked = self.choose(slots, bundle)
         if not changed and all(picked):
-            return result
+            groups = []
+            for slot, selected in zip(slots, picked):
+                self.estimates.update((key, price) for key, price in selected if price)
+                quantities = {price["quantity"] if price else None for _, price in selected}
+                quantity = next(iter(quantities)) if len(quantities) == 1 else None
+                groups.append(slot.group.model_copy(update={"quantity": quantity}))
+            return result.model_copy(update={"groups": groups + [
+                group for group in result.groups if group.relation == "candidate"
+            ]})
 
         groups_out, issues = [], []
         for slot, selected in zip(slots, picked):
@@ -570,6 +621,11 @@ class Refinement:
             reasons = list(slot.rejected.values())
             detail = next((reason for values in reasons for reason in values if reason["status"] == "mismatch"),
                           next((reason for values in reasons for reason in values), None))
+            provisional = [key for key, reasons in slot.rejected.items()
+                           if reasons and all(reason["status"] == "unknown" for reason in reasons)
+                           and key in allowed]
+            if provisional and not bundle:
+                groups_out.append(OfferGroup(role=role, relation="candidate", offer_ids=provisional[:2]))
             if detail:
                 label = NAMES.get(detail["requirement"], detail["requirement"])
                 expected = detail["expected"]

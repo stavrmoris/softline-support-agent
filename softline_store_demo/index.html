@@ -1,1 +1,61 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Softline Store — витрина</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body><div class="demo">Демонстрационная копия · Данные каталога на 25.11.2026</div><header><div class="top"><a href="/" data-link><img src="/logo.svg" alt="Софтлайн" class="logo"></a><span class="city">⌾ &nbsp;Новосибирск</span><div class="toplinks">Softline.ru　 Запрос цены　 Тендеры　 Для юр.лиц　 Оплата и доставка　 Контакты</div></div><div class="searchrow"><button id="catalogBtn" class="red">☰ &nbsp; Каталог</button><form id="search"><input name="q" placeholder="Продукт, производитель или артикул (SKU)" aria-label="Поиск товаров"><button class="red" aria-label="Искать">⌕</button></form><div class="contact"><b>8 (800) 200-08-60</b><small>sales.r@softline.com</small></div><div class="tools">♡ &nbsp; Избранное　 ▤ &nbsp; Сравнение</div></div><nav class="nav"><a href="/catalog" data-link>Каталог</a><a href="/catalog?q=Kaspersky" data-link>Антивирусы</a><a href="/catalog?q=Microsoft%20Office" data-link>Офисные программы</a><a href="/catalog?q=Astra%20Linux" data-link>Операционные системы</a><a href="/catalog?q=КриптоПро" data-link>Защита информации</a></nav></header><main id="app"></main><footer><img src="/logo.svg" alt="Софтлайн"><p>Демонстрационная витрина на основе снимка каталога Softline</p><p>© Softline Store · Локальная версия для хакатона</p></footer></body></html>
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>Softline Store — витрина</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body><div class="demo">Демо-прототип конкурса «ИИкузница»</div><header><div class="top"><a href="/" data-link data-store-home><img src="/logo.svg" alt="Софтлайн" class="logo"></a><span class="city">⌾ &nbsp;Новосибирск</span><div class="toplinks">Softline.ru　 Запрос цены　 Тендеры　 Для юр.лиц　 Оплата и доставка　 Контакты</div></div><div class="searchrow"><button id="catalogBtn" class="red">☰ &nbsp; Каталог</button><form id="search"><input name="q" placeholder="Продукт, производитель или артикул (SKU)" aria-label="Поиск товаров"><button class="red" aria-label="Искать">⌕</button></form><div class="contact"><b>8 (800) 200-08-60</b><small>sales.r@softline.com</small></div><div class="tools">♡ &nbsp; Избранное　 ▤ &nbsp; Сравнение</div></div><nav class="nav"><a href="/catalog" data-link>Каталог</a><a href="/catalog?q=Kaspersky" data-link>Антивирусы</a><a href="/catalog?q=Microsoft%20Office" data-link>Офисные программы</a><a href="/catalog?q=Astra%20Linux" data-link>Операционные системы</a><a href="/catalog?q=КриптоПро" data-link>Защита информации</a></nav></header><main id="app"></main><footer><img src="/logo.svg" alt="Софтлайн"><p>Демонстрационная витрина на основе снимка каталога Softline</p><p>© Softline Store · Локальная версия для хакатона</p></footer>
+<div class="store-agent">
+  <button type="button" class="store-agent-launch" id="agent-launch" aria-label="Открыть чат с агентом"
+          aria-controls="agent-panel" aria-expanded="false" title="Чат с агентом">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+      <path stroke-linejoin="round" d="M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17h-9l-5 4v-4H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4Z"/>
+      <path stroke-linecap="round" d="M7.5 10.5h.01m4.49 0h.01m4.49 0h.01"/>
+    </svg>
+  </button>
+  <section class="store-agent-panel" id="agent-panel" aria-labelledby="agent-title" inert>
+    <div class="store-agent-content">
+      <div class="store-agent-bar">
+        <div class="store-agent-brand">
+          <span class="store-agent-mark" aria-hidden="true">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+              <path d="M10 3l1.85 5.15L17 10l-5.15 1.85L10 17l-1.85-5.15L3 10l5.15-1.85L10 3Zm8.5 10 1.1 3.4 3.4 1.1-3.4 1.1-1.1 3.4-1.1-3.4-3.4-1.1 3.4-1.1 1.1-3.4Z"/>
+            </svg>
+          </span>
+          <div>
+            <h2 id="agent-title">ИИ-консультант</h2>
+            <p>Подбор ПО и лицензий</p>
+          </div>
+        </div>
+        <div class="store-agent-actions">
+          <button type="button" id="agent-reset" aria-label="Новый диалог" title="Новый диалог" disabled>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 4v5h-5m5 0a8 8 0 1 0 .1 5"/>
+            </svg>
+          </button>
+          <button type="button" id="agent-expand" aria-label="Широкий режим" aria-pressed="false"
+                  aria-controls="agent-panel" title="Расширить окно">
+            <svg class="store-agent-expand-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 4h6v6M20 4l-6 6M10 20H4v-6m0 6 6-6"/>
+            </svg>
+            <svg class="store-agent-compact-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 10h-6V4m0 6 6-6M4 14h6v6m0-6-6 6"/>
+            </svg>
+          </button>
+          <button type="button" id="agent-close" aria-label="Свернуть чат" title="Свернуть чат">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 12h12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="store-agent-status" id="agent-status">
+        <p role="status">Подключаемся к чату…</p>
+        <button type="button" id="agent-retry" hidden>Повторить</button>
+      </div>
+      <p id="agent-product-notice" class="agent-product-notice" role="status" hidden>
+        Карточка сейчас недоступна на витрине. <a target="_blank" rel="noopener noreferrer">Открыть в Softline</a>
+      </p>
+      <iframe id="agent-frame" title="Чат с помощником Softline" referrerpolicy="origin" hidden></iframe>
+    </div>
+  </section>
+</div>
+</body></html>

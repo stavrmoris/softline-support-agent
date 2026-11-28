@@ -196,6 +196,7 @@ class KnowledgeAcceptanceTests(TestCase):
             runtime._knowledge_jobs = set()
             runtime._schedule_copilot_opening = Mock()
             runtime.client, runtime.reset = Mock(), Mock()
+            runtime.tools, runtime.copilot_agents = Mock(), server.OrderedDict()
             runtime.client.complete.return_value = {"content": json.dumps({
                 "eligible": True, "question": "Как проверить контрольную сумму установщика на macOS?",
                 "answer": "Выполните shasum -a 256 и сравните результат с контрольной суммой от вендора.",
@@ -277,7 +278,18 @@ class KnowledgeAcceptanceTests(TestCase):
                 base = request_path + hid
                 self.assertEqual(200, (await call(operator, base + "/accept", {}))[0])
                 self.assertEqual(404, (await call(other, base + "/knowledge"))[0])
-                db.add_copilot_message(hid, db.handoff(hid)["operator_id"], "assistant", "PRIVATE_COPILOT_NOTE")
+                db.save_purchase_state(sid, {"consultation": {"requirements": "PRIVATE_CART_MARKER"}})
+                with patch.object(runtime.client, "complete", return_value={"content": "PRIVATE_COPILOT_NOTE"}) as model:
+                    self.assertEqual(404, (await call(other, base + "/copilot", {"message": "Что проверить?"}))[0])
+                    code, reply = await call(operator, base + "/copilot", {"message": "Что проверить?"})
+                    self.assertEqual(200, code)
+                    self.assertEqual("PRIVATE_COPILOT_NOTE", reply["answer"])
+                    self.assertNotIn("PRIVATE_CART_MARKER", str(model.call_args))
+                    runtime.copilot_agents.clear()
+                    self.assertEqual(200, (await call(operator, base + "/copilot", {"message": "Что дальше?"}))[0])
+                    self.assertIn("PRIVATE_COPILOT_NOTE", str(model.call_args))
+                _, public = await call(customer, f"/api/conversations/{sid}")
+                self.assertNotIn("PRIVATE_COPILOT_NOTE", str(public))
                 self.assertEqual(200, (await call(operator, base + "/messages",
                     {"message": "Выполните shasum -a 256 в Терминале и сравните контрольную сумму с данными вендора."}))[0])
                 self.assertEqual(200, (await call(operator, base + "/transition/resolved", {}))[0])

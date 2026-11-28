@@ -9,7 +9,7 @@ from .search_engine import SPECIAL_LICENSE
 WORD = re.compile(r"[^\W_]+")
 ADJECTIVE_ENDING = re.compile(r"(?<=[а-я]{5})(?:ского|скому|скими|ским|ском|ский|ская|ской|скую|ские|ских)$")
 GENERIC = {"группа", "лаборатория", "компания", "системы", "технологии", "решения", "software", "systems",
-           "лаборатор", "компан", "продукт", "антивирус", "система", "стандарт", "профессиональный"}
+           "лаборатор", "компан", "продукт", "антивирус", "система", "стандарт", "профессиональный", "professional", "standard", "enterprise", "advanced", "security"}
 DISCOVERY = re.compile(r"\b(?:какие|какой|виды|версии|редакци\w*|варианты|выбрать|совету\w*|посовету\w*|подбери\w*)\b")
 SPECIFIC = re.compile(r"\d|совместим|продлен|переход|миграц|бюджет|стоимост|\bцен[ауеы]\b|артикул|"
                       r"windows|linux|macos|android|\bios\b|сервер|почт|устройств|организац|"
@@ -41,11 +41,6 @@ class ManufacturerDiscovery:
         flattened = re.sub(r"(?<=\w)[.\-](?=\w)", "", query)
         found = {vendor for alias, vendor in self.naming.items()
                  if re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", flattened if " " not in alias else query)}
-        for word in WORD.findall(query):
-            vendors = self.aliases.get(vendor_token(word), ())
-            if len(vendors) == 1:
-                key = next(iter(vendors))
-                found.update(self.naming[alias] for alias in [key.strip("«»")] if alias in self.naming)
         return found
 
     @cached_property

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from .catalog import Catalog, DATABASE, SUMMARY, normalize, offer_data
+from .licensing import COVERAGE_FIELDS
 
 RANK_CONSTANT = 60
 CANDIDATE_LIMIT = 80
@@ -19,6 +20,11 @@ CONCEPTS = (
     (r"резервн\w* копир|бэкап|бекап", ("резервное копирование", "backup")),
 )
 SPECIAL_LICENSE = re.compile(r"продлен|обновлен|техподдерж|техническ\w* поддерж|cross.grade|\bupgrade\b|\brenewal\b")
+PURCHASE_MODES = tuple(re.compile(pattern, re.I) for pattern in (
+    r"подписк|\bsubscription\b|\b(?:365.day|sub)\b",
+    r"бессрочн|\bperpetual\b",
+    r"продлен|\brenewal\b",
+))
 
 
 def query_terms(value):
@@ -89,7 +95,7 @@ class SearchEngine:
             return dict(result, channels=["identifier"])
 
         title = self.catalog.lexical_candidates(normalized, terms, where, args, CANDIDATE_LIMIT, title_only=True)
-        if requirements.get("min_nodes") is not None or requirements.get("min_users") is not None:
+        if any(requirements.get(field) is not None for field in COVERAGE_FIELDS):
             title = self._expand_license_groups(normalized, terms, title, requirements, variants_per_group)
         exact_title = [offer for offer in title if normalize(offer["name"]) == normalized]
         if exact_title:
@@ -99,6 +105,28 @@ class SearchEngine:
             if unfiltered and normalize(unfiltered[0]["name"]) == normalized:
                 return dict(result, status="constraints_mismatch", channels=["title"])
         if intent == "product":
+            if not title:
+                # Product titles often omit purchase phrasing from the customer's question.
+                # Probe only keyword phrases grounded in that query, keeping all filters.
+                variants = sorted({normalize(word) for word in keywords if word}, key=lambda word: (-len(word), word))
+                for variant in variants[:6]:
+                    tokens = query_terms(variant)
+                    if not tokens or len(variant) < 4 or not re.search(r"(?<!\w)" + re.escape(variant) + r"(?!\w)", normalized):
+                        continue
+                    if re.fullmatch(r"(?:лицензи\w*|подписк\w*|продлен\w*|бессрочн\w*|электронн\w*|\d+\s+месяц\w*)", variant):
+                        continue
+                    title = self.catalog.lexical_candidates(variant, tokens, where, args, CANDIDATE_LIMIT, title_only=True)
+                    if title:
+                        modes = [mode for mode in PURCHASE_MODES if mode.search(normalized)]
+                        if modes:
+                            title.sort(key=lambda offer: (
+                                not any(mode.search(normalize(offer["name"])) for mode in modes),
+                                offer["available"] is not True,
+                                offer.get("price_minor") is None,
+                                not offer.get("sku"),
+                            ))
+                        return self._single_channel(result, self._diversify(title, limit, variants_per_group),
+                                                    "product_keywords", "candidates")
             title = self._diversify(title, limit, variants_per_group)
             return self._single_channel(result, title, "title", "candidates")
 

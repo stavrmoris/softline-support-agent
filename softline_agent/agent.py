@@ -1,8 +1,10 @@
 """Conversational tool loop and configurable Chat Completions client."""
 from collections import deque
 import json
+import logging
 import re
 import sqlite3
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -11,6 +13,7 @@ from softline_catalog.catalog import normalize
 
 from .compatibility import UNCONFIRMED, asks_compatibility, unsupported_claim
 from .tools import TOOLS
+from .telemetry import measurement, model_call
 from .request_scope import (CLARIFICATION_FALLBACK, CLARIFICATION_PROMPT, DRAFT, business_only,
                             home_recommendation, open_software_request)
 
@@ -46,7 +49,13 @@ def tool_result_for_model(value):
         return value
     result = {}
     for key, item in value.items():
-        if key == "image":
+        if key in {"image", "match_signals", "rrf_score", "semantic_similarity", "params_norm"}:
+            continue
+        if key == "params" and isinstance(item, dict):
+            result[key] = {name: values for name, values in item.items()
+                           if values and not (isinstance(values, list) and all(
+                               str(value).strip().casefold() in {"другое или отсутствует", "не определено", "-", ""}
+                               for value in values))}
             continue
         if key in {"price_minor", "unit_price_minor", "total_minor"}:
             result[key.removesuffix("_minor") + "_rub"] = rubles(item)
@@ -79,6 +88,7 @@ class ChatCompletions:
             self.endpoint += "/chat/completions"
         self.model, self.api_key, self.timeout = model, api_key, timeout
         self.opener = build_opener(NoRedirect())
+        self.metrics_sink = None
 
     def complete(self, messages, tools, *, timeout=None):
         payload = {"model": self.model, "messages": messages}
@@ -89,21 +99,39 @@ class ChatCompletions:
             headers["Authorization"] = f"Bearer {self.api_key}"
         request = Request(self.endpoint, data=json.dumps(payload, ensure_ascii=False).encode(),
                           headers=headers, method="POST")
+        started = monotonic()
+        usage = {}
+        error_kind = "provider_error"
+        actual_model = self.model
         try:
             with self.opener.open(request, timeout=self.timeout if timeout is None else min(self.timeout, max(0.01, timeout))) as response:
                 body = response.read(4_000_001)
             if len(body) > 4_000_000:
                 raise AgentError("Model response exceeded the size limit")
-            choice = json.loads(body)["choices"][0]
+            result = json.loads(body)
+            usage = result["usage"] if isinstance(result.get("usage"), dict) else {}
+            actual_model = result.get("model") or self.model
+            choice = result["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise AgentError("Model stopped at its token limit before completing the response")
-            return choice["message"]
+            message = choice["message"]
+            error_kind = None
+            return message
         except HTTPError as error:
+            error_kind = f"http_{error.code}"
             raise AgentError(f"Model endpoint returned HTTP {error.code}") from error
         except (URLError, TimeoutError) as error:
+            error_kind = "unavailable"
             raise AgentError("Model endpoint is unavailable") from error
         except (ValueError, KeyError, IndexError, TypeError) as error:
+            error_kind = "invalid_response"
             raise AgentError("Unexpected Chat Completions response") from error
+        finally:
+            if self.metrics_sink:
+                try:
+                    self.metrics_sink(measurement(actual_model, usage, round((monotonic() - started) * 1000), error_kind))
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not persist LLM metrics")
 
 
 FINAL_ANSWER_NOTE = ("Служебное сообщение: лимит вызовов инструментов на этот ответ исчерпан. "
@@ -280,16 +308,16 @@ class SupportAgent:
         for round_index in range(self.max_rounds + 1):
             limit_reached = force_answer or round_index == self.max_rounds
             if needs_goal or catalog_candidates and not self.semantic_mode:
-                reply = self.model.complete(prior + turn, [])
+                reply = model_call(self.model, "dialogue", prior + turn, [])
             elif limit_reached:
                 final_tools = [spec for spec in self.tool_specs if spec["function"]["name"] == "submit_answer"] if self.semantic_mode else []
                 final_note = FINAL_ANSWER_NOTE
                 if final_tools:
                     final_note += (" Заверши через submit_answer либо один JSON. Сохрани уже проверенные "
                                    "offer_id и количество, если они получены. Отсутствующие данные укажи в issues.")
-                reply = self.model.complete(prior + turn + [{"role": "user", "content": final_note}], final_tools)
+                reply = model_call(self.model, "structure_response", prior + turn + [{"role": "user", "content": final_note}], final_tools)
             else:
-                reply = self.model.complete(prior + turn, self.tool_specs)
+                reply = model_call(self.model, "dialogue", prior + turn, self.tool_specs)
             if not isinstance(reply, dict):
                 raise AgentError("Invalid assistant message")
             calls = [] if needs_goal or catalog_candidates and not self.semantic_mode else reply.get("tool_calls") or []
@@ -299,13 +327,13 @@ class SupportAgent:
             content, calls = terminal(reply, calls)
             malformed = self.semantic_mode and not calls and parse_result(content)[2]
             if malformed and not needs_goal:
-                repaired = self.model.complete(prior + turn + [{"role":"user", "content":
+                repaired = model_call(self.model, "structure_response", prior + turn + [{"role":"user", "content":
                     "Предыдущий результат не прошёл проверку формата. Верни корректный JSON консультации "
                     "по собранным данным либо короткий ответ обычным текстом. Не используй HTML."}], [])
                 if isinstance(repaired, dict):
                     content, calls = terminal(repaired, repaired.get("tool_calls") or [])
             elif not calls and unsafe_response(content) and not limit_reached and not catalog_candidates and not needs_goal:
-                repaired = self.model.complete(prior + turn + [
+                repaired = model_call(self.model, "structure_response", prior + turn + [
                     {"role": "user", "content": REPAIR_NOTE + " Дай только готовый ответ, без записей о том, что собираешься проверить." + (
                         " Нет подтверждения совместимости. Опиши, что проверить для точных версий, "
                         "без вывода о поддержке или несовместимости." if unsupported_compatibility(content) else ""
@@ -319,7 +347,7 @@ class SupportAgent:
                 # Some providers answer in prose even when given a terminal tool.
                 # Keep the first answer if a JSON-only finalization still fails.
                 try:
-                    repaired = self.model.complete(prior + turn + [
+                    repaired = model_call(self.model, "structure_response", prior + turn + [
                         {"role": "assistant", "content": content},
                         {"role": "user", "content": "Сведи ответ к одному JSON консультации по схеме из "
                          "инструкций. Используй только факты из уже выполненных вызовов. Верни короткий "
@@ -404,7 +432,8 @@ class SupportAgent:
                     }:
                         cache_key = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False))
                         if cache_key in read_results:
-                            turn.append({"role": "tool", "tool_call_id": call["id"], "content": read_results[cache_key]})
+                            turn.append({"role": "tool", "tool_call_id": call["id"], "content":
+                                         '{"status":"unchanged","note":"Результат этого вызова уже есть выше в диалоге."}'})
                             repeated_calls += 1
                             continue
                     try:

@@ -1,0 +1,27 @@
+softline-demo.ultramind.studio {
+	tls /etc/caddy/tls/softline-fullchain.pem /etc/caddy/tls/softline-privkey.pem
+	header >X-Robots-Tag "noindex, nofollow"
+
+	@storeHome path /store /store/
+	handle @storeHome {
+		rewrite * /
+		reverse_proxy 127.0.0.1:8780
+	}
+
+	@catalog path /api/products /api/products/* /api/categories
+	handle @catalog {
+		reverse_proxy 127.0.0.1:8780
+	}
+
+	@chat path / /chat /chat/ /chat-widget /chat-widget/ /operator /operator/ /api/* /assets/* /favicon.svg /health
+	handle @chat {
+		reverse_proxy 127.0.0.1:8765 {
+			header_down X-Robots-Tag "noindex, nofollow"
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8780
+	}
+}

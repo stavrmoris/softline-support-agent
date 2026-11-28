@@ -3,6 +3,7 @@ import json
 import re
 from html import unescape
 
+from softline_agent.telemetry import model_call
 from softline_agent.agent import AgentError, tool_result_for_model
 
 
@@ -89,7 +90,7 @@ ADVICE_PROMPT = """Ты консультант магазина. Вариант�
 def model_advice(model, question, history, group_inputs):
     payload = {"question": question, "previous_requests": history, "products": group_inputs}
     try:
-        reply = model.complete([
+        reply = model_call(model, "recommendation", [
             {"role": "system", "content": ADVICE_PROMPT},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ], [])

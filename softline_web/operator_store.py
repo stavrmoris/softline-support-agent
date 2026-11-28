@@ -60,6 +60,15 @@ class OperationsStore:
                     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
                     resolved_at INTEGER
                 );
+                CREATE TABLE IF NOT EXISTS llm_calls (
+                    id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, conversation_id TEXT,
+                    request_id TEXT, channel TEXT, measurement TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS llm_calls_dialogue ON llm_calls(conversation_id, id);
+                CREATE TABLE IF NOT EXISTS purchase_state (
+                    conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                    payload TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS quote_documents (
                     token TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
                     document BLOB NOT NULL
@@ -152,6 +161,24 @@ class OperationsStore:
         with self.connect() as db:
             row = db.execute("SELECT * FROM conversations WHERE id=?", (conversation_id,)).fetchone()
             return dict(row) if row else None
+
+    def log_model_call(self, record):
+        with self.connect() as db:
+            db.execute("INSERT INTO llm_calls(created_at, conversation_id, request_id, channel, measurement) VALUES(?,?,?,?,?)",
+                       (_now(), record.get("conversation_id"), record.get("request_id"), record.get("channel"),
+                        json.dumps(record, ensure_ascii=False)))
+
+    def purchase_state(self, conversation_id):
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM purchase_state WHERE conversation_id=?", (conversation_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_purchase_state(self, conversation_id, value):
+        with self.connect() as db:
+            db.execute("""INSERT INTO purchase_state(conversation_id, payload)
+                          SELECT id, ? FROM conversations WHERE id=? AND state='AI_ACTIVE'
+                          ON CONFLICT(conversation_id) DO UPDATE SET payload=excluded.payload""",
+                       (json.dumps(value, ensure_ascii=False), conversation_id))
 
     def append_message(self, conversation_id, role, content, blocks=None, author_id=None, client_message_id=None, *, expected=None, operator_id=None, handoff_id=None):
         now = _now()

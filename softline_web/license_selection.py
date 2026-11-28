@@ -3,11 +3,9 @@ from collections import Counter
 import re
 
 from softline_catalog.catalog import normalize
-from softline_catalog.licensing import coverage_intervals, estimate_for, package_capacity, sale_units_for
+from softline_catalog.licensing import coverage_intervals, estimate_for, package_capacity, requested_quantities, sale_units_for
 from softline_catalog.search_engine import SPECIAL_LICENSE
 
-DEVICE_COUNT = re.compile(r"(?<!\d)(\d{1,5})\s*(?:пк\b|компьютер\w*|узл\w*|устройств\w*|рабоч\w+\s+мест\w*)", re.I)
-USER_COUNT = re.compile(r"(?<!\d)(\d{1,5})\s*(?:пользовател\w*|сотрудник\w*)", re.I)
 TERM = re.compile(r"\b(\d{1,3})\s*(мес\w*|год\w*|лет)\b")
 YEAR = re.compile(r"\b(?:на|сроком на)\s+(?:один\s+)?год\b")
 OTHER_SCOPE = re.compile(r"шлюз|gateway|почт|mail\b|сервер|server\b|мобильн|\bmobile\b|детск|kids\b|"
@@ -23,9 +21,9 @@ COMMERCIAL = re.compile(r"компани|организаци|бизнес|оф�
 
 def requested_scope(message):
     query = normalize(message)
-    counts = [(dimension, int(match[1])) for dimension, pattern in (("nodes", DEVICE_COUNT), ("users", USER_COUNT))
-              for match in pattern.finditer(query)]
-    if len(counts) != 1 or not counts[0][1] or UNSUPPORTED_REQUEST.search(query) or OTHER_SCOPE.search(query):
+    counts = requested_quantities(query)
+    if (len(counts) != 1 or counts[0][0] not in {"nodes", "users"} or not counts[0][1]
+            or UNSUPPORTED_REQUEST.search(query) or OTHER_SCOPE.search(query)):
         return None
     duration = TERM.search(query)
     months = int(duration[1]) * (1 if duration[2].startswith("мес") else 12) if duration else 12 if YEAR.search(query) else None

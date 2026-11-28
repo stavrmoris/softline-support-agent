@@ -183,18 +183,51 @@ function Comparison({selected, onToggle, criteria = []}) {
   </div>;
 }
 
+const quoteDetailsKey = "softline.quote-details";
+const emptyQuoteDetails = {customer: "", inn: "", kpp: ""};
+
+function quoteDetails(value) {
+  return {
+    customer: typeof value?.customer === "string" ? value.customer.slice(0, 200) : "",
+    inn: typeof value?.inn === "string" ? value.inn.slice(0, 12) : "",
+    kpp: typeof value?.kpp === "string" ? value.kpp.slice(0, 9) : "",
+  };
+}
+
+function rememberedQuoteDetails() {
+  try {
+    return quoteDetails(JSON.parse(localStorage.getItem(quoteDetailsKey)));
+  } catch {
+    return emptyQuoteDetails;
+  }
+}
+
 function Quote({quote, onClose, onSave, sessionId}) {
   const dialog = useRef(null);
   useEffect(() => {dialog.current.showModal();}, []);
-  const [inn, setInn] = useState(quote.draft?.inn || "");
-  const [kpp, setKpp] = useState(quote.draft?.kpp || "");
-  const [customer, setCustomer] = useState(quote.draft?.customer || "");
+  const [remembered, setRemembered] = useState(rememberedQuoteDetails);
+  const [details, setDetails] = useState(() => quote.draft ? quoteDetails(quote.draft) : remembered);
+  const {customer, inn, kpp} = details;
   const [items, setItems] = useState(quote.items.map(item => ({...item, quantity: String(item.quantity || 1)})));
   const [draft, setDraft] = useState(quote.draft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [storageError, setStorageError] = useState("");
   const total = quoteTotal(draft);
   const valid = items.length && items.every(item => /^\d+$/.test(item.quantity) && Number(item.quantity) >= (item.limits?.[0] ?? 1) && Number(item.quantity) <= (item.limits?.[1] ?? 100000));
+  function updateDetails(value) {
+    setDetails(value);
+    setDraft(null);
+    setError("");
+    try {
+      if (Object.values(value).some(Boolean)) localStorage.setItem(quoteDetailsKey, JSON.stringify(value));
+      else localStorage.removeItem(quoteDetailsKey);
+      setRemembered(value);
+      setStorageError("");
+    } catch {
+      setStorageError("Не удалось обновить реквизиты в этом браузере.");
+    }
+  }
   async function submit(event) {
     event.preventDefault();
     if (busy || !valid) return;
@@ -224,21 +257,40 @@ function Quote({quote, onClose, onSave, sessionId}) {
   }
   return <dialog ref={dialog} className="quote-dialog" aria-labelledby="quote-title" onClose={onClose}
     onCancel={event => {if (busy) event.preventDefault();}}>
-    <div className="dialog-head"><h2 id="quote-title">Черновик КП</h2>
+    <div className="dialog-head">
+      <div className="quote-heading"><span className="quote-heading-icon"><Solar name="document"/></span><h2 id="quote-title">Черновик КП</h2></div>
       <button type="button" className="icon-button" aria-label="Закрыть" disabled={busy} onClick={() => dialog.current.close()}><Solar name="close-circle"/></button>
     </div>
-      <form className="quote-form" onSubmit={submit}>
-        <label className="quote-customer">Организация (необязательно)
-          <input value={customer} disabled={busy} maxLength={200} onChange={event => {setCustomer(event.target.value); setDraft(null);}} />
-        </label>
-        <label className="quote-customer">ИНН
-          <input value={inn} inputMode="numeric" pattern="[0-9]{10}|[0-9]{12}" maxLength={12} disabled={busy}
-            onChange={event => {setInn(event.target.value); setDraft(null);}}/>
-        </label>
-        <label className="quote-customer">КПП (если применим)
-          <input value={kpp} inputMode="numeric" pattern="[0-9]{9}" maxLength={9} disabled={busy}
-            onChange={event => {setKpp(event.target.value); setDraft(null);}}/>
-        </label>
+    <form className="quote-form" onSubmit={submit}>
+      <section className="quote-details" aria-labelledby="quote-details-title">
+        <div className="quote-details-head">
+          <h3 id="quote-details-title">Реквизиты</h3>
+          {(Object.values(details).some(Boolean) || Object.values(remembered).some(Boolean)) &&
+            <button type="button" className="text-button" disabled={busy} onClick={() => {
+              updateDetails(emptyQuoteDetails);
+              onSave(null);
+            }}>Очистить реквизиты</button>}
+        </div>
+        <div className="quote-fields">
+          <label className="quote-customer quote-organization">Организация (необязательно)
+            <input value={customer} disabled={busy} maxLength={200}
+              onChange={event => updateDetails({...details, customer: event.target.value})}/>
+          </label>
+          <label className="quote-customer">ИНН
+            <input value={inn} inputMode="numeric" pattern="[0-9]{10}|[0-9]{12}" maxLength={12} disabled={busy}
+              onChange={event => updateDetails({...details, inn: event.target.value})}/>
+          </label>
+          <label className="quote-customer">КПП (если применим)
+            <input value={kpp} inputMode="numeric" pattern="[0-9]{9}" maxLength={9} disabled={busy}
+              onChange={event => updateDetails({...details, kpp: event.target.value})}/>
+          </label>
+        </div>
+        <p className={storageError ? "quote-note quote-error" : "quote-note"} role="status">
+          {storageError || "Реквизиты сохраняются в этом браузере."}
+        </p>
+      </section>
+      <section className="quote-items" aria-labelledby="quote-items-title">
+        <h3 id="quote-items-title">Позиции предложения</h3>
         {items.map((item, index) => <div className="quote-row" key={`${item.offer_id}-${index}`}>
           <div><strong>{item.name}</strong><p className="product-meta">{formatMoney(item.unit_price_minor ?? item.estimate?.unit_price_minor ?? item.price_minor)}</p></div>
           <label>Количество<input type="number" value={item.quantity} disabled={busy} min={item.limits?.[0] ?? 1} max={item.limits?.[1] ?? 100000} step={1}
@@ -248,12 +300,19 @@ function Quote({quote, onClose, onSave, sessionId}) {
               setDraft(null);
             }} /></label>
         </div>)}
-        <p className="quote-note" role="status">{error || (draft ? total === null ? "Некоторые цены требуют уточнения." : `Итого по каталогу: ${formatMoney(total)}` : "Проверьте состав и реквизиты.")}</p>
+      </section>
+      <div className="quote-footer">
+        <div className={error ? "quote-note quote-error" : "quote-note"} role="status">
+          {error || (draft && (total === null ? "Некоторые цены требуют уточнения." : <>
+            <span>Итого по каталогу</span><strong className="quote-total">{formatMoney(total)}</strong>
+          </>))}
+        </div>
         <div className="dialog-actions">
           {draft?.pdf_url && <a className="button button-outline" href={draft.pdf_url} download><span className="icon-label"><Solar name="download"/>Скачать PDF</span></a>}
-          <button className="button button-primary" type="submit" disabled={busy || !valid}><span className="icon-label"><Solar name="document"/>{busy ? "Формируем…" : "Сформировать"}</span></button>
+          <button className="button button-primary quote-submit" type="submit" disabled={busy || !valid}><span className="icon-label"><Solar name="document"/>{busy ? "Формируем…" : "Сформировать КП"}</span></button>
         </div>
-      </form>
+      </div>
+    </form>
   </dialog>;
 }
 
@@ -297,37 +356,62 @@ function EstimateCalculator({initialRow, openQuote, sessionId}) {
   const [row, setRow] = useState(initialRow);
   const [quantity, setQuantity] = useState(String(initialRow.estimate.quantity));
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const validQuantity = /^\d+$/.test(quantity) && Number(quantity) >= 1 && Number(quantity) <= 100000;
-  async function recalculate(event) {
-    event.preventDefault();
-    if (busy || !validQuantity) return;
-    setBusy(true);
+  const units = Number(quantity);
+  const validQuantity = /^\d+$/.test(quantity) && units >= 1 && units <= 100000;
+  const confirmed = validQuantity && units === row.estimate.quantity;
+  const pending = validQuantity && !confirmed && !error;
+
+  useEffect(() => {
+    if (!validQuantity || confirmed) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const response = await post("/api/estimate", {offer_id: row.offer_id, quantity: units, session_id: sessionId}, controller.signal);
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Не удалось пересчитать стоимость.");
+        setRow({...data, quote_eligible: initialRow.quote_eligible});
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(failure.message);
+      }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [validQuantity, confirmed, units, row.offer_id, sessionId, initialRow.quote_eligible]);
+
+  function changeQuantity(value) {
+    setQuantity(value);
     setError("");
-    try {
-      const response = await post("/api/estimate", {offer_id: row.offer_id, quantity: Number(quantity), session_id: sessionId});
-      const data = await response.json();
-      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Не удалось пересчитать стоимость.");
-      setRow({...data, quote_eligible: initialRow.quote_eligible});
-    } catch (failure) {
-      setError(failure.message);
-    } finally {
-      setBusy(false);
-    }
   }
-  return <form className="estimate-form" onSubmit={recalculate}>
-    <p><strong title={row.name}>{row.display_name || row.name}</strong>{row.offer_id !== initialRow.offer_id && <small className="muted"> · Другой диапазон, {row.sku || row.offer_id}</small>}</p>
-    <p className="calc-line" aria-live="polite"><span className="muted">{row.estimate.quantity} × {formatMoney(row.estimate.unit_price_minor)}{row.estimate.discount_bps ? ` · скидка ${row.estimate.discount_bps / 100}%` : ""}</span>
-      <strong>{formatMoney(row.estimate.total_minor)}</strong></p>
-    <div className="calc-line">
-      <label>Количество единиц <input type="number" min="1" max="100000" step="1"
-        value={quantity} onChange={event => setQuantity(event.target.value)}/></label>
-      <button type="submit" className="outline-pill" disabled={!validQuantity || busy || Number(quantity) === row.estimate.quantity}>Пересчитать</button>
-      {row.quote_eligible && Number(quantity) === row.estimate.quantity && <button type="button" className="outline-pill"
-        onClick={() => openQuote([{...row, quantity: row.estimate.quantity}])}>Черновик КП</button>}
+
+  return <div className="estimate-form">
+    <div className="estimate-controls">
+      <strong className="estimate-title" title={row.name}>{row.display_name || row.name}</strong>
+      {confirmed && row.offer_id !== initialRow.offer_id && <small className="estimate-tier">Другой диапазон · {row.sku || row.offer_id}</small>}
+      <label className="estimate-quantity">
+        <span>Количество единиц</span>
+        <input type="number" min="1" max="100000" step="1" inputMode="numeric"
+          value={quantity} onChange={event => changeQuantity(event.target.value)}
+          aria-invalid={quantity !== "" && !validQuantity || undefined}/>
+      </label>
     </div>
-    {error && <p className="muted" role="status">{error}</p>}
-  </form>;
+    <div className="estimate-summary">
+      <div role="status" className="estimate-result">
+        <span className="estimate-caption">Итого по каталогу</span>
+        <strong className="estimate-total">{confirmed ? formatMoney(row.estimate.total_minor) : "—"}</strong>
+        <span className={error ? "estimate-error" : "estimate-caption"}>
+          {confirmed ? `${row.estimate.quantity} × ${formatMoney(row.estimate.unit_price_minor)}${row.estimate.discount_bps ? ` · скидка ${row.estimate.discount_bps / 100}%` : ""}`
+            : pending ? "Пересчитываю…" : error || "Введите целое количество от 1 до 100 000."}
+        </span>
+      </div>
+      {row.quote_eligible && <button type="button" className="solid-pill" disabled={!confirmed}
+        onClick={() => openQuote([{...row, quantity: row.estimate.quantity}])}>
+        <span className="icon-label"><Solar name="document"/>Черновик КП</span>
+      </button>}
+    </div>
+  </div>;
 }
 
 function AnswerBlocks({blocks, products, selected, onToggle, openQuote, sendPrompt, allowFollowup, sessionId}) {
@@ -401,11 +485,19 @@ function AnswerBlocks({blocks, products, selected, onToggle, openQuote, sendProm
           <div className="answer-panel answer-checklist">{block.items.map(item =>
             <label key={item}><input type="checkbox"/><span>{item}</span></label>)}</div>
         </section>;
-      case "choices":
-        return allowFollowup && <section className="answer-section" key={block.type}><h3>{block.title}</h3>
-          <div className="answer-followups">{block.items.map(item => <button type="button" className="outline-pill"
-            key={item} onClick={() => sendPrompt(item)}>{item}<Solar name="arrow-right-up"/></button>)}</div>
+      case "choices": {
+        const licenseQuestion = block.items.length === 2
+          && block.items.includes("Новая лицензия") && block.items.includes("Продление");
+        return allowFollowup && <section className="answer-section answer-choice-panel" key={block.type}>
+          <h3>{licenseQuestion ? "Какую лицензию нужно подобрать?" : block.title}</h3>
+          <p>Выберите вариант, чтобы ответить в чате.</p>
+          <div className="answer-followups">{block.items.map(item => <button type="button"
+            key={item} onClick={() => sendPrompt(item)}>
+            <span className="answer-followup-label">{licenseQuestion ? (item === "Продление" ? "Хочу продлить действующую лицензию" : "Хочу купить новую лицензию") : item}</span>
+            <span className="answer-followup-arrow" aria-hidden="true"><Solar name="arrow-right-up"/></span>
+          </button>)}</div>
         </section>;
+      }
       case "verified_consultation":
         return <p key={block.type} className="muted">Источник · Проверенная консультация Softline</p>;
       case "sources":
@@ -483,6 +575,21 @@ function Thread({connection, onReset, onRetry, selected, toggle, quote, setQuote
   const transcript = useRef(null);
   const active = (hasMessages && entry !== undefined) || state !== "AI_ACTIVE";
   const ready = connection === "ready" && state !== "RESOLVED";
+  const canReset = active && connection === "ready" && !busy && !quote;
+
+  useEffect(() => {
+    if (!widgetParentOrigin) return;
+    window.parent.postMessage({type: "softline:chat-reset-state", enabled: canReset}, widgetParentOrigin);
+    if (!canReset) return;
+
+    function handleWidgetReset(event) {
+      if (event.source === window.parent && event.origin === widgetParentOrigin && event.data === "softline:chat-reset") {
+        void onReset();
+      }
+    }
+    window.addEventListener("message", handleWidgetReset);
+    return () => window.removeEventListener("message", handleWidgetReset);
+  }, [canReset, onReset]);
 
   useLayoutEffect(() => {
     if (!hasMessages || entry !== undefined) return;
@@ -514,13 +621,20 @@ function Thread({connection, onReset, onRetry, selected, toggle, quote, setQuote
     aui.composer().send();
   }
   return <main className={`page-grid chat-only ${active ? "thread-active" : "thread-empty"}${entry ? " thread-entering" : ""}`}>
+    {pagePath !== "/chat-widget" && <header className="chat-header">
+      <img className="chat-header-logo" src={officialLogo} alt="Софтлайн" aria-hidden={active || undefined}/>
+      <nav aria-label="Разделы демостенда">
+        <a href="/operator"><Solar name="user"/>Открыть окно оператора</a>
+        <a href={storefrontUrl}><Solar name="arrow-right-up"/>Открыть демо-витрину</a>
+      </nav>
+    </header>}
     <ThreadPrimitive.Root asChild>
       <section className="conversation" aria-label="Консультация">
         <ThreadPrimitive.Viewport ref={viewport} className="conversation-scroll" turnAnchor="top" autoScroll={false} scrollToBottomOnInitialize={false}>
           {(!active || entry) && <div className="welcome" ref={welcome} style={entry?.welcome} aria-hidden={active || undefined}>
-            <div className="store-signature">
+            {pagePath === "/chat-widget" && <div className="store-signature">
               <img src={officialLogo} alt="Логотип Софтлайн — программное обеспечение, оборудование, IT-консалтинг, лицензирование и обучение" />
-            </div>
+            </div>}
             <h1>Какое ПО вам нужно?</h1>
             <p className="intro">Подберём продукт, редакцию и лицензию по каталогу.</p>
           </div>}
@@ -555,7 +669,7 @@ function Thread({connection, onReset, onRetry, selected, toggle, quote, setQuote
             }[state])}</span>
             {ready && state === "WAITING_OPERATOR" && <button className="text-button" onClick={cancelHandoff}>Отменить ожидание</button>}
             {connection === "error" && <button type="button" className="text-button" onClick={onRetry}><span className="icon-label"><Solar name="refresh"/>Подключиться снова</span></button>}
-            {active && <button type="button" className="text-button" onClick={onReset} disabled={busy}><span className="icon-label"><Solar name="restart"/>Новый диалог</span></button>}
+            {active && !widgetParentOrigin && <button type="button" className="text-button" onClick={onReset} disabled={busy}><span className="icon-label"><Solar name="restart"/>Новый диалог</span></button>}
           </div>
           {(!active || entry) && <div className="starter-list" ref={starters} style={entry?.starters}
             aria-label="Примеры вопросов" aria-hidden={active || undefined}>{samples.map(([emoji, title, prompt]) =>
@@ -668,4 +782,32 @@ function App() {
     connection={connection} connect={connect} reset={reset}/>;
 }
 
-createRoot(document.getElementById("root")).render(location.pathname.replace(/\/$/, "") === "/operator" ? <Operator logo={officialLogo} AnswerBlocks={AnswerBlocks}/> : <App/>);
+const pagePath = location.pathname.replace(/\/$/, "");
+const localStore = location.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const storefrontUrl = localStore ? `http://${location.hostname}:8780/` : "/store";
+const widgetParentUrl = pagePath === "/chat-widget" && window.parent !== window && document.referrer
+  ? new URL(document.referrer) : null;
+const widgetParentOrigin = widgetParentUrl?.hostname === location.hostname && widgetParentUrl.protocol === location.protocol
+  ? widgetParentUrl.origin : null;
+if (pagePath === "/chat-widget") {
+  document.documentElement.classList.add("chat-embedded");
+  if (widgetParentOrigin) {
+    window.parent.postMessage("softline:chat-mounted", widgetParentOrigin);
+    document.addEventListener("click", event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest?.('a[href]');
+      if (!link || link.hasAttribute("download")) return;
+      const url = new URL(link.href);
+      if (url.origin !== "https://store.softline.ru" || !/^\/[^/]+\/[^/]*-(\d+)\/?$/.test(url.pathname)) return;
+
+      event.preventDefault();
+      window.parent.postMessage({type: "softline:chat-open-product", url: url.href}, widgetParentOrigin);
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open]")) {
+        window.parent.postMessage("softline:chat-minimize", widgetParentOrigin);
+      }
+    });
+  }
+}
+createRoot(document.getElementById("root")).render(pagePath === "/operator" ? <Operator logo={officialLogo} AnswerBlocks={AnswerBlocks}/> : <App/>);

@@ -28,28 +28,33 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from softline_agent.telemetry import model_call, model_context
 from softline_agent.agent import SYSTEM_PROMPT, INCOMPLETE_ANSWER, AgentError, ChatCompletions, SupportAgent
 from softline_agent.knowledge import KnowledgeBase
 from softline_agent.request_scope import CLARIFICATION_FALLBACK, business_only, home_recommendation, open_software_request
 from softline_agent.compatibility import asks_compatibility
-from softline_agent.consultation import Consultation, OfferGroup, SUBMIT
+from softline_agent.consultation import Consultation, FollowUp, OfferGroup, SUBMIT
 from softline_agent.licensing import estimate_for, individually_licensed, quantity_limits, valid_quantity
 from softline_agent.tools import TOOLS, SupportTools, tool, validate
 from softline_catalog.search_engine import SearchEngine
 from softline_catalog.refresh import CatalogRefresh
 from softline_catalog.catalog import DATABASE
 from softline_catalog.semantic import INDEX
-from softline_catalog.licensing import coverage_intervals, covers
+from softline_catalog.licensing import coverage_intervals, covers, requested_quantities, sale_units_for
 from softline_catalog.discovery import ManufacturerDiscovery
 from softline_web.advice import advise, short_name
 from softline_web.answer_blocks import compose, customer_summary, customer_text
-from softline_web.commercial import INN, KPP, MAX_DISCOUNT_BPS, apply_discount, discount_request
+from softline_web.commercial import INN, KPP, MAX_DISCOUNT_BPS, apply_discount, discount_request, valid_inn
 from softline_web.license_selection import requested_scope, shortlist
 from softline_web.quote_pdf import render_quote
-from softline_web.quote_intent import quote_lines, quote_quantity, quote_requested, quote_selection
+from softline_web.quote_intent import (
+    invoice_requested, quote_is_compound, quote_lines, quote_quantity, quote_requested, quote_sale_units, quote_selection,
+)
 from softline_web.refinement import Refinement
 from softline_web.recommendations import (
-    SKU_TOKEN, exact_catalog_question, missing_skus, quantity_followup, requested_budget, user_quantities,
+    COMPONENT, MEDIA, direct_lookup, electronic_order_documents, exact_catalog_question, linked_offers, missing_skus,
+    named_candidates, office_bundle_followup, purchase_clauses, quantity_followup, requested_budget, sku_tokens,
+    starter_office_estimate, user_quantities,
 )
 from softline_web.operator_store import (
     OperationsStore, RESTRICTED, contains_sensitive_data, redact_knowledge_text, validate_knowledge_text,
@@ -65,6 +70,22 @@ OPERATOR_REQUEST = re.compile(
     r"\b(?:соедини\w*|переключ\w*|подключ\w*|позови\w*|переда\w*)\s+"
     r"(?:(?:меня|запрос|обращение|диалог|пожалуйста)\s+)?"
     r"(?:(?:с|на|к)\s+)?(?:оператор\w*|специалист\w*|менеджер\w*|человек\w*)\b", re.I)
+OPERATOR_TARGET = r"(?:оператор|человек|специалист|менеджер)\w*"
+OPERATOR_REFUSAL = re.compile(
+    rf"\b(?:(?:без|не\s+(?:хочу|нужен|надо|нужно))\s+{OPERATOR_TARGET}"
+    rf"|{OPERATOR_TARGET}\s+(?:мне\s+)?не\s+нужен"
+    rf"|не\s+(?:подключ|соедини|переключ|переда|позови)\w*.{{0,40}}?{OPERATOR_TARGET})\b", re.I)
+
+
+def operator_requested(message):
+    if OPERATOR_REFUSAL.search(message):
+        return False
+    return bool(OPERATOR_REQUEST.search(message)
+                or re.search(rf"\b(?:хочу|можно|нужен|дайте)\s+(?:поговорить\s+с\s+)?(?:жив\w+\s+)?{OPERATOR_TARGET}\b", message, re.I)
+                or any(re.fullmatch(rf"(?:\W*{OPERATOR_TARGET}\b)+\W*", sentence, re.I)
+                       for sentence in re.split(r"[.!?\n]+", message)))
+
+
 SESSION_SECRET = os.getenv("SOFTLINE_SESSION_SECRET")
 CLIENT_COOKIE = "softline_client"
 OPERATOR_COOKIE = "softline_operator"
@@ -142,7 +163,8 @@ WEB_PROMPT = SYSTEM_PROMPT + """
 
 Если клиент назвал производителя, подбирай у него. Предлагай замену другим производителем, только когда пользователь ищет аналоги. Проверь, что нужное количество входит в диапазон SKU. Цена за пакет и цена за узел — разные единицы продажи.
 
-Когда клиент согласился с составом и просит КП, счёт или предложение, вызови prepare_quote с подтверждёнными offer_id и количеством. После этого скажи, что PDF по шаблону Softline приложен к сообщению. Если есть несколько вариантов или неизвестно количество, уточни их. Название организации используй, если его сообщил клиент."""
+Счёт на оплату в этом чате оформляет специалист. КП можешь самостоятельно приложить в чат через prepare_quote по выбранным позициям с подтверждёнными offer_id и количеством. Если вариантов несколько или количество неизвестно, уточни только недостающее. Название организации используй, если его сообщил клиент.
+В составной закупке ищи и проверяй каждый продукт независимо, включая его срок и количество. Ответь на каждый отдельный вопрос клиента, особенно о составе пакета, виде лицензии, поставке и документах. Международные обозначения редакций сверяй по карточке. Если запрошено право использования, не подменяй его дистрибутивом, комплектом установки или продлением. Число в названии фиксированного пакета и число единиц продажи различаются."""
 
 
 def card(record, verified=False):
@@ -188,10 +210,14 @@ class QuoteTools:
             validate(arguments, QUOTE_TOOL["function"]["parameters"])
         except ValueError as error:
             return {"error": "invalid_arguments", "detail": str(error)}
-        if arguments.get("inn") and not re.fullmatch(r"\d{10}|\d{12}", arguments["inn"]):
+        if arguments.get("inn") and not valid_inn(arguments["inn"]):
             return {"error": "invalid_inn"}
-        if arguments.get("kpp") and not re.fullmatch(r"\d{9}", arguments["kpp"]):
+        if arguments.get("kpp") and not re.fullmatch(r"(?!0{9}$)[0-9]{9}", arguments["kpp"]):
             return {"error": "invalid_kpp"}
+        customer = arguments.get("customer")
+        if customer is not None and (not any(char.isalnum() for char in customer)
+                                     or any(ord(char) < 32 for char in customer)):
+            return {"error": "invalid_customer"}
         if len({entry["offer_id"] for entry in arguments["items"]}) != len(arguments["items"]):
             return {"error": "duplicate_offer"}
         items = []
@@ -209,7 +235,7 @@ class QuoteTools:
                 return {"error": "price_unknown", "offer_id": entry["offer_id"]}
             items.append({**card(product, True), **apply_discount(estimate, discount_bps),
                           "supply_unconfirmed": product.get("available") is not True})
-        return {"status": "draft_ready", "customer": arguments.get("customer"), "inn": arguments.get("inn"),
+        return {"status": "draft_ready", "customer": customer.strip() if customer else None, "inn": arguments.get("inn"),
                 "kpp": arguments.get("kpp"), "items": items,
                 "note": "Черновик открыт клиенту для проверки. Цена — ориентир по снимку каталога."}
 
@@ -227,6 +253,8 @@ class Runtime:
         self.discounts = {}
         self.consultation_contexts = {}
         self.operations = OperationsStore()
+        self.inflight = set()
+        self.max_pending = min(16, max(2, int(os.getenv("SOFTLINE_MAX_PENDING_CHAT", "4"))))
         self.model_name = os.getenv("SOFTLINE_LLM_MODEL", "")
         interval = float(os.getenv("SOFTLINE_FEED_REFRESH_HOURS", "8")) * 3600
         self.feed_refresh = CatalogRefresh(self.activate_catalog, interval=interval)
@@ -236,7 +264,9 @@ class Runtime:
         self.knowledge = KnowledgeBase()
         self.knowledge.operator_store = self.operations
         self.client = ChatCompletions(os.environ["SOFTLINE_LLM_BASE_URL"], self.model_name,
-                                      os.getenv("SOFTLINE_LLM_API_KEY"), timeout=120)
+                                      os.getenv("SOFTLINE_LLM_API_KEY"),
+                                      timeout=float(os.getenv("SOFTLINE_LLM_TIMEOUT_SECONDS", "30")))
+        self.client.metrics_sink = self.operations.log_model_call
         self.catalog_snapshot = None
         snapshot = self.feed_refresh.active()
         try:
@@ -257,7 +287,13 @@ class Runtime:
             return
         engine = SearchEngine(snapshot / DATABASE.name, index=snapshot / INDEX.name) if snapshot else SearchEngine()
         try:
-            engine.load_semantic()
+            try:
+                engine.load_semantic()
+            except (OSError, ValueError, RuntimeError, ImportError):
+                if publish:
+                    raise
+                engine.semantic_enabled = False
+                SEARCH_LOG.warning("Semantic index unavailable; using lexical search", exc_info=True)
             metadata = engine.catalog.metadata()
             categories = {key: (parent, name.casefold().replace("ё", "е")) for key, parent, name in
                           engine.catalog.db.execute("SELECT id, parent_id, name FROM categories")}
@@ -355,6 +391,12 @@ class Runtime:
         self.summary_pool.submit(generate)
 
     def prepare_copilot_summary(self, handoff_id):
+        handoff = self.operations.handoff(handoff_id)
+        if handoff:
+            with model_context(conversation_id=handoff["conversation_id"], channel="copilot"):
+                return self._prepare_copilot_summary(handoff_id)
+
+    def _prepare_copilot_summary(self, handoff_id):
         try:
             handoff, public, attempts = self._case_context(handoff_id)
             transcript = public
@@ -373,7 +415,7 @@ class Runtime:
                 "(короткая реплика, которую оператор мог бы отправить клиенту, либо пустая строка)."
             )
             try:
-                reply = self.client.complete([
+                reply = model_call(self.client, "handoff_summary", [
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": json.dumps({"reason": handoff["reason_text"],
                         "dialogue": transcript[-16:], "tool_log": event_text[-20:]}, ensure_ascii=False)}], [], timeout=35)
@@ -516,7 +558,8 @@ class Runtime:
                     citations.extend({"title": item.get("name"), "url": item["url"]}
                                      for item in rows if item.get("url"))
         agent.observer = observe
-        response = agent.ask(question)
+        with model_context(conversation_id=context[0]["conversation_id"], channel="copilot"):
+            response = agent.ask(question)
         sections = re.split(r"(?im)^\s*(?:\*\*)?(?:черновик(?: ответа)?|ответ клиенту)\s*:(?:\*\*)?\s*", response, maxsplit=1)
         answer = sections[0].strip() or "Подготовил черновик для проверки."
         draft = sections[1].strip() if len(sections) > 1 else None
@@ -554,6 +597,10 @@ class Runtime:
 
     def extract_operator_knowledge(self, hid):
         handoff, public, _ = self._case_context(hid)
+        with model_context(conversation_id=handoff["conversation_id"], channel="knowledge"):
+            return self._extract_operator_knowledge(hid, handoff, public)
+
+    def _extract_operator_knowledge(self, hid, handoff, public):
         accepted = handoff["accepted_at"]
         if not accepted or handoff["status"] not in {"resolved", "returned"}:
             return None
@@ -593,7 +640,7 @@ class Runtime:
             "Верни JSON: eligible (bool), question, answer, scope, reason, product_specific (bool), "
             "product_refs (массив offer_id), source_refs (массив ссылок из verified_sources)."
         )
-        reply = self.client.complete([{"role": "system", "content": prompt},
+        reply = model_call(self.client, "knowledge_extraction", [{"role": "system", "content": prompt},
                                       {"role": "user", "content": json.dumps(context, ensure_ascii=False)}], [], timeout=45)
         result = self._decode_json_object(reply.get("content"))
         if not result or type(result.get("eligible")) is not bool:
@@ -654,6 +701,15 @@ class Runtime:
             if len(pending) > 1:
                 turns.append([{"role": "user", "content": "\n".join(pending[:-1])},
                               {"role": "assistant", "content": "Предыдущие сообщения сохранены в публичной истории."}])
+            state = self.operations.purchase_state(session_id)
+            if state:
+                context = state["consultation"]
+                self.consultation_contexts[session_id] = {
+                    **context, "groups": [OfferGroup.model_validate(group) for group in context.get("groups", [])],
+                }
+                self.quote_contexts[session_id] = state["quote"]
+                if state.get("discount"):
+                    self.discounts[session_id] = state["discount"]
             agent.history.extend(turns[-8:])
             self.agents[session_id] = agent
             while len(self.agents) > MAX_SESSIONS:
@@ -671,6 +727,27 @@ class Runtime:
             with self.operations.connect() as db:
                 db.execute("INSERT INTO quote_documents VALUES (?,?,?)", (token, session_id, document))
         return {**draft, "pdf_url": f"/api/quotes/{token}.pdf"}
+
+    def persist_purchase(self, session_id):
+        context = self.consultation_contexts.get(session_id, {})
+        self.operations.save_purchase_state(session_id, {
+            "consultation": {**context, "groups": [group.model_dump() for group in context.get("groups", [])]},
+            "quote": self.quote_contexts.get(session_id, {}),
+            "discount": self.discounts.get(session_id),
+        })
+
+    def discount_for(self, session_id, rows):
+        state = self.operations.purchase_state(session_id) if session_id else None
+        agreed = (state or {}).get("discount")
+        if not agreed:
+            return 0
+        current = []
+        for line in rows:
+            row = self.engine.get_offer(line["offer_id"])
+            if not row:
+                return 0
+            current.append([row["offer_id"], line.get("quantity"), row.get("price_minor")])
+        return agreed["bps"] if sorted(current) == sorted(agreed["lines"]) else 0
 
     def save_quote_context(self, session_id, data):
         rows = [{**row, "quantity": (row.get("estimate") or {}).get("quantity")}
@@ -691,17 +768,20 @@ class Runtime:
         pending = context.get("price_confirmation")
         if pending and re.fullmatch(r"\s*(?:да|подтверждаю|согласен|согласна)[.!]?\s*", message, re.I):
             return self.finish_quote(session_id, pending["message"], pending["rows"])
+        if not requested and (pending or re.search(
+                r"\?|\b(?:сколько|цена|стоит|стоят|сравни|чем|что за|подойд|совместим)", message, re.I)):
+            return None
         options = context.get("rows", [])
         quantity = quote_quantity(message)
         query = message.strip()
         if context.get("pending") and query.isdecimal():
             quantity = int(query)
-        tokens = {match[0].rstrip("./") for match in SKU_TOKEN.finditer(query)
-                  if not match[0].isdecimal() and any(c.isdigit() for c in match[0])}
-        records = []
-        for token in sorted(tokens, key=lambda token: query.casefold().find(token.casefold())):
+        tokens = sku_tokens(query)
+        records = linked_offers(self.engine.catalog, message)
+        for token in tokens:
             rows, _, _ = exact_catalog_question(self.engine.catalog, f"артикул {token}")
             records.extend(rows)
+        records = list({row["offer_id"]: row for row in records}.values())
         if len(records) > 1:
             confirmed = quote_lines(records, message)
             if not confirmed:
@@ -721,14 +801,18 @@ class Runtime:
                 self.quote_contexts[session_id] = {"rows": [], "pending": True}
                 return "На какой товар и какое количество подготовить КП? Можно указать артикул Softline.", None
             return None
+        if requested and not records and options and len(query.split()) > 7 and selected is options[0] and len(options) == 1:
+            if not any(str(selected.get(key) or "\0").casefold() in query.casefold() for key in ("sku", "label", "name")):
+                return None
         if selected is None:
             labels = ", ".join(dict.fromkeys((row.get("label") or row.get("sku") or row["name"]) for row in options[:6]))
             self.quote_contexts[session_id] = {"rows": options, "pending": True}
             return f"Какой вариант включить в КП? Доступные варианты: {labels}.", None
-        if (quantity is not None and quantity not in user_quantities(message, sale_units_only=True)
-                and not individually_licensed(self.engine.get_offer(selected["offer_id"]) or selected)):
-            self.quote_contexts[session_id] = {"rows": [selected], "pending": True}
-            return "Укажите количество единиц продажи для этой позиции. Одна лицензия может покрывать несколько устройств.", None
+        if quantity is not None and not query.isdecimal():
+            quantity = quote_sale_units(self.engine.get_offer(selected["offer_id"]) or selected, message)
+            if quantity is None:
+                self.quote_contexts[session_id] = {"rows": [selected], "pending": True}
+                return "Не удалось сопоставить указанное количество с условиями лицензии. Уточните число единиц продажи.", None
         quantity = quantity if quantity is not None else selected.get("quantity")
         if not quantity or quantity > 100000:
             self.quote_contexts[session_id] = {"rows": [selected], "pending": True}
@@ -744,7 +828,9 @@ class Runtime:
             args["inn"] = inn[1]
         if (kpp := KPP.search(message)) and kpp[1].isdecimal():
             args["kpp"] = kpp[1]
-        draft = self.tools.run("prepare_quote", args, discount_bps=self.discounts.get(session_id, 0))
+        discount = self.discount_for(session_id, selections)
+        changed_discount = self.discounts.get(session_id) and not discount
+        draft = self.tools.run("prepare_quote", args, discount_bps=discount)
         if draft.get("error") == "quantity_out_of_tier":
             self.quote_contexts[session_id] = {"rows": selections, "pending": True}
             low, high = draft["minimum"], draft["maximum"]
@@ -752,13 +838,20 @@ class Runtime:
             return f"Эта позиция рассчитана на количество {limits}. Укажите допустимое количество или выберите другую лицензию.", None
         if draft.get("error") == "price_unknown":
             return "В каталоге нет подтверждённой цены для одной из позиций. Для КП нужно уточнить стоимость у менеджера.", None
+        if draft.get("error") in {"invalid_inn", "invalid_kpp", "invalid_customer"}:
+            self.quote_contexts[session_id] = {"rows": selections, "pending": True}
+            fields = {"invalid_inn": "ИНН", "invalid_kpp": "КПП", "invalid_customer": "название организации"}
+            return f"Проверьте {fields[draft['error']]} и повторите запрос КП с исправленными реквизитами.", None
         if draft.get("error"):
             return "Для этой позиции не удалось подготовить КП. Уточните артикул и количество.", None
-        if any(selected.get("price_minor") is not None and selected["price_minor"] != item["price_minor"]
+        if changed_discount or any(selected.get("price_minor") is not None and selected["price_minor"] != item["price_minor"]
                or selected.get("offer_id") != item["offer_id"] for selected, item in zip(selections, draft["items"])):
             refreshed = [{**item, "quantity": item["quantity"]} for item in draft["items"]]
             self.quote_contexts[session_id] = {"rows": refreshed, "pending": True,
                                                "price_confirmation": {"rows": refreshed, "message": message}}
+            if changed_discount:
+                self.discounts.pop(session_id, None)
+                return "Условия скидки изменились. Подтвердите новый состав и цены по каталогу перед формированием КП.", None
             return "Цена в каталоге изменилась. Подтвердите обновлённые позиции и цены перед формированием КП.", None
         self.quote_contexts[session_id] = {"rows": selections}
         text = "Приложил коммерческое предложение по шаблону Softline."
@@ -766,16 +859,34 @@ class Runtime:
             text += " Поставку отмеченных позиций подтверждает менеджер."
         return text, self.store_quote(draft, session_id)
 
-    def estimate_quantity(self, offer_id, quantity):
+    def quote_tier_alternative(self, row, message):
+        counts = requested_quantities(message)
+        if len(counts) != 1:
+            return None
+        dimension, requested = counts[0]
+        if dimension == "sale":
+            return None
+        bounds = coverage_intervals(row, dimension)
+        if not bounds or covers(row, requested, dimension):
+            return None
+        alternate = self.estimate_quantity(row["offer_id"], requested, dimension=dimension)
+        if not alternate:
+            return None
+        candidate, estimate = alternate
+        return bounds, candidate, estimate
+
+    def estimate_quantity(self, offer_id, quantity, *, dimension=None):
         record = self.engine.get_offer(offer_id)
         if not record:
             return None
-        estimate = estimate_for(record, quantity)
+        units = sale_units_for(record, quantity, dimension) if dimension else quantity
+        estimate = estimate_for(record, units)
         if estimate:
             return record, estimate
         # Only switch between equivalent licensing tiers inside the same catalog group.
         low, high = quantity_limits(record)
-        if valid_quantity(record, quantity) or not record.get("group_id") or (low, high) == (1, None):
+        if ((covers(record, quantity, dimension) if dimension else valid_quantity(record, quantity))
+                or not record.get("group_id") or (low, high) == (1, None) and dimension is None):
             return None
         fields = ("Тип лицензии", "Срок действия", "Тип организации", "Тип поставки",
                   "Совместимая архитектура/платформа", "Версия")
@@ -787,12 +898,15 @@ class Runtime:
         )
         for (key,) in rows:
             candidate = self.engine.get_offer(key)
-            if tuple(candidate["params"].get(field, []) for field in fields) != identities:
+            if (tuple(candidate["params"].get(field, []) for field in fields) != identities
+                    or short_name(candidate["name"]).casefold() != short_name(record["name"]).casefold()):
                 continue
             # A variant with an unknown tier cannot confirm the changed quantity.
-            if quantity_limits(candidate) == (1, None):
-                continue
-            estimate = estimate_for(candidate, quantity)
+            if dimension:
+                units = sale_units_for(candidate, quantity, dimension)
+            else:
+                units = quantity if quantity_limits(candidate) != (1, None) else None
+            estimate = estimate_for(candidate, units)
             if estimate:
                 return candidate, estimate
         return None
@@ -823,15 +937,12 @@ class Runtime:
         explicit_quote = quote_requested(message)
         requested_discount = discount_request(message)
         discount_note = ""
-        if requested_discount is not None:
-            self.discounts[session_id] = min(requested_discount, MAX_DISCOUNT_BPS)
-            if requested_discount > MAX_DISCOUNT_BPS:
-                discount_note = "Могу применить скидку 5%. Большую скидку согласовывает менеджер."
-            elif requested_discount:
-                discount_note = f"Применил скидку {requested_discount / 100:g}% к цене по каталогу."
-            else:
-                discount_note = "Использую цену по каталогу без скидки."
-        discount_bps = self.discounts.get(session_id, 0)
+        discount_bps = 0
+        if requested_discount == 0:
+            self.discounts.pop(session_id, None)
+            self.persist_purchase(session_id)
+        elif not explicit_quote and not re.search(r"скидк|^\s*(?:да|согласен|согласна|подтверждаю)[.!]?\s*$", message, re.I):
+            self.discounts.pop(session_id, None)
         strict_vendor = None
         scope = None
         refinement = None
@@ -855,7 +966,12 @@ class Runtime:
         current_quantities = user_quantities(message)
         budget = requested_budget(message)
         continuation = bool(re.match(r"\s*(?:а\s|теперь|вместо|только|для\s|на\s|увелич|уменьш|поменя|нужн\w*\s+уже|\d)", message, re.I))
-        requirements_history = " ".join(turn[0]["content"] for turn in list(agent.history)[-3:])
+        if (context and not continuation and not explicit_quote and requested_discount is None
+                and not re.search(r"скидк|документ|оплат|сч[её]т|артикул где", message, re.I)):
+            self.consultation_contexts.pop(session_id, None)
+            if not self.quote_contexts.get(session_id, {}).get("pending"):
+                self.quote_contexts.pop(session_id, None)
+        requirements_history = context.get("requirements", "")
         quantities = current_quantities or (user_quantities(requirements_history) if continuation else set())
         sale_units = user_quantities(message if current_quantities else requirements_history if continuation else "",
                                      sale_units_only=True)
@@ -943,6 +1059,8 @@ class Runtime:
                 return
             if refinement and not quote_attachment:
                 result = refinement.run(result, known.keys())
+                if result.intent == "bundle":
+                    prices.clear()
                 for key in refinement.approved_ids:
                     row = refinement.rows[key]
                     observe([{**row, **({"license_coverage": known[key]["license_coverage"]}
@@ -966,7 +1084,8 @@ class Runtime:
                             continue
                         verified[key] = {**row, "category": row.get("category") or known[key].get("category"),
                                          "license_coverage": known[key].get("license_coverage")}
-                if group.quantity not in quantities or group.relation == "candidate":
+                if (group.quantity not in quantities or group.relation == "candidate"
+                        or result.intent == "bundle" and refinement):
                     continue
                 for key in group.offer_ids:
                     if key not in verified or key in prices:
@@ -1036,6 +1155,15 @@ class Runtime:
                     text = "Ниже позиции, которые удалось подтвердить в каталоге Softline."
                 else:
                     text = customer_summary(result.summary, quote_attachment)
+            if (len(rows) == 1 and requested_discount is None and not quote_attachment
+                    and re.search(r"(?:можно|возможн\w*|можете).{0,40}скидк|скидк\w*.{0,30}(?:возможн|можно)", message, re.I)):
+                estimate = rows[0].get("estimate") or estimate_for(verified[rows[0]["offer_id"]], 1)
+                if estimate:
+                    preview = apply_discount(estimate, MAX_DISCOUNT_BPS)
+                    amount = f'{preview["total_minor"] // 100:,}'.replace(",", " ")
+                    amount += f',{preview["total_minor"] % 100:02d} ₽'
+                    text += (f"\n\nПри скидке 5% расчёт на {estimate['quantity']} ед. составит {amount}. "
+                             "Это предварительный вариант. Скидку из другой акции в расчёт не включал.")
             if record:
                 agent.history.append([{"role": "user", "content": message}, {"role": "assistant", "content": text}])
             if agent.history:
@@ -1044,41 +1172,187 @@ class Runtime:
                              for value in [block["title"], *block["items"]]]
                 tail["content"] = "\n".join([text, *(row["url"] for row in rows if row["url"]),
                                                  *([recommendation["text"]] if recommendation else []), *follow_up])
-            if (rows or budget is not None) and result.intent not in {"quote", "knowledge", "order_status", "operator"}:
-                self.consultation_contexts[session_id] = {"ids": list(products), "budget": budget, "vendor": strict_vendor, "groups": result.groups}
+            if (rows or budget is not None) and requested_discount is None and result.intent not in {"quote", "knowledge", "order_status", "operator"}:
+                requirements = f"{requirements_history} {message}".strip() if continuation else message
+                self.consultation_contexts[session_id] = {"ids": list(products), "budget": budget, "vendor": strict_vendor,
+                                                          "groups": result.groups, "requirements": requirements[-8000:]}
             if not explicit_quote:
                 self.save_quote_context(session_id, {"products": rows, "blocks": blocks})
+            self.persist_purchase(session_id)
             trace("answer", offers=[row["sku"] for row in rows], blocks=[block["type"] for block in blocks])
             emit("answer", {"text": text, "products": rows, "presentation": {"kind": "catalog", "blocks": blocks},
                             "has_search": bool(rows), "feed_date": self.meta.get("feed_date"), "quote": quote_attachment,
                             "handoff_reason": text[:1000] if any(b["type"] == "operator_action" for b in blocks) else None})
 
-        if requested_discount is not None and not explicit_quote and context.get("ids"):
-            budget = context.get("budget")
-            strict_vendor = context.get("vendor")
-            rows = [self.engine.get_offer(key) for key in context["ids"]]
-            summary = discount_note or "Использую цену по каталогу без скидки."
-            previous = self.quote_contexts.get(session_id, {})
-            selected = {row["offer_id"]: row for row in previous.get("rows", [])}
-            groups = []
-            retained = context.get("groups", [])
-            for group in retained:
-                ids = [key for key in group.offer_ids if key in selected]
-                if not ids:
-                    continue
-                groups.append(group.model_copy(update={"offer_ids": ids, "recommended_id": None}))
-                for key in ids:
-                    row = selected[key]
-                    if row.get("license_coverage"):
-                        observe([row])
-                    if planned := row.get("quantity"):
-                        prices[key] = {"quantity": planned, "total_minor": row["price_minor"] * planned}
-            if groups:
-                observe([row for row in rows if row and row["offer_id"] not in known])
-                finish(Consultation(intent="bundle" if len(groups) > 1 else "exact_product", status="ready",
-                                    summary=summary, groups=groups, next_action="offer_quote"), record=True)
+        if not previous_question and electronic_order_documents(message):
+            sources.update({
+                "https://docs.softline.com/ru-ru/lk/closing-documents#view": "Закрывающие документы в личном кабинете",
+                "https://store.softline.ru/delivery_info/": "Условия доставки и получения документов Softline Store",
+            })
+            finish(Consultation(
+                intent="knowledge", status="ready",
+                summary=("Если юрлицо оформило заказ в Softline Store, откройте личный кабинет → «Счета и платежи», "
+                         "найдите заказ и нажмите «Закрывающие документы». Если заказ оформлял менеджер, "
+                         "запросите документы у него.\n\n"
+                         "При подключённом ЭДО документы доступны через вашего оператора. "
+                         "При электронной доставке ключа бумажные документы отправляют на почтовый адрес из заказа "
+                         "в течение 7 рабочих дней после отправки ключа."),
+            ), record=True)
+            return
+
+        if not previous_question and not explicit_quote:
+            office_estimate = starter_office_estimate(self.engine.catalog, message, budget)
+            if office_estimate:
+                result, picks = office_estimate
+                progress("search_products")
+                observe([row for row, _ in picks])
+                prices.update((row["offer_id"], estimate) for row, estimate in picks)
+                finish(result, record=True)
                 return
-        resolved = self.request_quote(session_id, message)
+
+        if requested_discount is not None and not explicit_quote:
+            previous = self.quote_contexts.get(session_id, {})
+            options = previous.get("rows", [])
+            selected = quote_selection(options, message)
+            lines = [selected] if selected else previous.get("bundle", [])
+            verified = []
+            for line in lines:
+                row = self.engine.get_offer(line["offer_id"])
+                quantity = line.get("quantity")
+                if row and row.get("price_minor") == line.get("price_minor") and quantity:
+                    estimate = estimate_for(row, quantity)
+                    if estimate:
+                        verified.append((row, estimate))
+            if lines and len(verified) == len(lines):
+                discount_bps = min(requested_discount, MAX_DISCOUNT_BPS)
+                if discount_bps:
+                    self.discounts[session_id] = {"bps": discount_bps, "lines": [
+                        [row["offer_id"], price["quantity"], row["price_minor"]] for row, price in verified]}
+                    discount_note = f"Рассчитал предложение со скидкой {discount_bps / 100:g}%."
+                    if requested_discount > discount_bps:
+                        discount_note += " Большую скидку согласовывает менеджер."
+                else:
+                    discount_note = "Использую цену по каталогу без скидки."
+                observe([row for row, _ in verified])
+                prices.update((row["offer_id"], price) for row, price in verified)
+                groups = [OfferGroup(role="Лицензия", relation="single", offer_ids=[row["offer_id"]],
+                                     quantity=price["quantity"]) for row, price in verified]
+                finish(Consultation(intent="bundle" if len(groups) > 1 else "exact_product", status="ready",
+                                    summary=discount_note, groups=groups, next_action="offer_quote"), record=True)
+                return
+            summary = ("Скидка отменена." if requested_discount == 0 else
+                       "Укажите вариант и количество, для которых нужно рассчитать скидку.")
+            finish(Consultation(intent="quote", status="needs_clarification", summary=summary), record=True)
+            return
+        links = linked_offers(self.engine.catalog, message)
+        exact_seeds = {}
+        for token in sku_tokens(message)[:12]:
+            matches, _, _ = exact_catalog_question(self.engine.catalog, f"артикул {token}")
+            exact_seeds.update((row["offer_id"], row) for row in matches)
+        if len(links) == len(exact_seeds) == 1 and links[0]["offer_id"] not in exact_seeds:
+            linked, exact = links[0], next(iter(exact_seeds.values()))
+            observe([linked, exact])
+            finish(Consultation(intent="exact_product", status="needs_clarification",
+                                summary=f"Ссылка ведёт на {linked['sku'] or linked['name']}. Указанный артикул {exact['sku']} относится к другой карточке. Какую позицию проверить?",
+                                groups=[OfferGroup(role="Указанные позиции", relation="candidate",
+                                                   offer_ids=[linked["offer_id"], exact["offer_id"]])]), record=True)
+            return
+        invoice = invoice_requested(message)
+        clauses = purchase_clauses(message) if (
+            invoice or explicit_quote or re.search(r"покуп|закуп|посчитай|сколько|нужно", message, re.I)
+        ) and not asks_compatibility(message) else []
+        if clauses:
+            progress("search_products")
+            groups, missing, selections = [], [], []
+            for clause, count in clauses:
+                explicit_rows = [row for row in exact_seeds.values() if row.get("sku") and
+                                 row["sku"].casefold() in {code.casefold() for code in sku_tokens(clause)}]
+                rows = explicit_rows or named_candidates(self.engine.catalog, clause, quantity=count, kind="license")
+                trace("tool_result", tool="search_products", query=clause, quantity=count,
+                      offers=[{"offer_id": row["offer_id"], "sku": row.get("sku")} for row in rows])
+                rows = [row for row in rows if estimate_for(row, count)]
+                if not rows:
+                    missing.append(clause[:150])
+                    continue
+                row = rows[0]
+                if row["offer_id"] in prices:
+                    groups.clear()
+                    break
+                observe([row])
+                prices[row["offer_id"]] = estimate_for(row, count)
+                selections.append({**row, "quantity": count})
+                groups.append(OfferGroup(role=short_name(row["name"]), relation="single",
+                                         offer_ids=[row["offer_id"]], quantity=count))
+            if groups:
+                summary = "Проверил позиции по отдельности. Ниже расчёт по каталогу."
+                if invoice:
+                    summary += " Счёт и договор оформляет специалист. Карточку организации можно передать ему при оформлении."
+                if explicit_quote and not missing and not invoice and len(selections) == len(clauses):
+                    summary, quote_attachment = self.finish_quote(session_id, message, selections)
+                finish(Consultation(
+                    intent="bundle", status="provisional" if missing else "ready", summary=summary,
+                    groups=groups, issues=[f"Не подтвердил позицию по запросу «{item}»." for item in missing],
+                    next_action="show_quote" if quote_attachment else
+                    "offer_operator" if invoice else "clarify" if missing else "offer_quote",
+                ), record=True)
+                return
+        if not links and not exact_seeds and MEDIA.search(message) and re.search(
+                r"дистрибутив\s+плюс|входит ли лиценз|комплект.+(?:это|лиценз)", message, re.I):
+            rows = named_candidates(self.engine.catalog, re.split(r"[—?]", message, maxsplit=1)[0], kind="media")
+            if rows:
+                row = rows[0]
+                observe([row])
+                finish(Consultation(
+                    intent="exact_product", status="provisional",
+                    summary=("В каталоге эта позиция продаётся отдельно как дистрибутив или установочный комплект. "
+                             "Пометка «бессрочная» у комплекта не подтверждает право использования ПО. "
+                             "Цена в карточке относится к комплекту. Для расчёта лицензий нужно отдельно выбрать лицензию."),
+                    groups=[OfferGroup(role="Установочный комплект", relation="candidate", offer_ids=[row["offer_id"]])],
+                    next_question=FollowUp(text="Для каких рабочих мест и какого типа учреждения нужны лицензии?"),
+                ), record=True)
+                return
+        component = COMPONENT.search(message)
+        if (component and not exact_seeds and not explicit_quote and not links and not asks_compatibility(message)
+                and not re.search(r"сравни|достав|оплат|обнов|продлен|бюджет|\bндс\b", message, re.I)):
+            rows = named_candidates(self.engine.catalog, message, kind="license")
+            if rows and any(dimension != "sale" for dimension, _ in requested_quantities(message)):
+                row = rows[0]
+                observe([row])
+                summary = (f"В каталоге есть лицензия с компонентом «{component[1]}». "
+                           "Отдельные права использования компонента в карточке не указаны.")
+                if row.get("available") is True:
+                    summary += " Позиция доступна по каталогу."
+                finish(Consultation(
+                    intent="exact_product", status="ready", summary=summary,
+                    groups=[OfferGroup(role="Лицензия с компонентом", relation="single", offer_ids=[row["offer_id"]])],
+                ), record=True)
+                return
+        if invoice and not explicit_quote and len(message.split()) <= 5:
+            finish(Consultation(intent="quote", status="needs_clarification",
+                                summary="Могу подготовить PDF с коммерческим предложением. Для выставления счёта в этом чате понадобится специалист."),
+                   record=True)
+            return
+        compound_quote = explicit_quote and quote_is_compound(message)
+        if explicit_quote and len(exact_seeds) == 1 and not asks_compatibility(message):
+            original = next(iter(exact_seeds.values()))
+            if alternative := self.quote_tier_alternative(original, message):
+                bounds, replacement, estimate = alternative
+                original_bounds = ", ".join(f"{low}–{high}" if high is not None else f"от {low}" for low, high in bounds)
+                self.quote_contexts[session_id] = {
+                    "rows": [{**replacement, "quantity": estimate["quantity"]}], "pending": True,
+                    "price_confirmation": {"rows": [{**replacement, "quantity": estimate["quantity"]}], "message": message},
+                }
+                observe([replacement])
+                prices[replacement["offer_id"]] = estimate
+                quantities.add(estimate["quantity"])
+                finish(Consultation(
+                    intent="quote", status="needs_clarification",
+                    summary=f"У артикула {original['sku']} диапазон {original_bounds}. Для вашего количества нашёл артикул {replacement['sku']} из того же семейства. Подтвердите замену, и я подготовлю КП.",
+                    groups=[OfferGroup(role="Подходящая лицензия", relation="single",
+                                       offer_ids=[replacement["offer_id"]], quantity=estimate["quantity"])],
+                ), record=True)
+                return
+        resolved = None if compound_quote else self.request_quote(session_id, message)
         if resolved:
             text, quote_attachment = resolved
             if quote_attachment:
@@ -1096,9 +1370,9 @@ class Runtime:
             if quantity_followup(message):
                 quantity = next(iter(current_quantities))
                 progress("calculate_price")
-                prior_product = self.engine.get_offer(context["ids"][0])
-                updated = (self.estimate_quantity(context["ids"][0], quantity)
-                           if prior_product and (quantity in sale_units or individually_licensed(prior_product)) else None)
+                dimension, _ = requested_quantities(message)[0]
+                updated = self.estimate_quantity(context["ids"][0], quantity,
+                                                 dimension=None if dimension == "sale" else dimension)
                 if updated:
                     row, estimate = updated
                     observe([row])
@@ -1107,11 +1381,11 @@ class Runtime:
                                if row["offer_id"] != context["ids"][0] else "Пересчитал на новое количество.")
                     finish(Consultation(intent="exact_product", status="ready", summary=summary, next_action="offer_quote",
                                         groups=[OfferGroup(role="Лицензия", relation="single", offer_ids=[row["offer_id"]],
-                                                           quantity=quantity)]), record=True)
+                                                           quantity=estimate["quantity"])]), record=True)
                     return
 
         records, quantity, compare = ([], None, False) if explicit_quote else exact_catalog_question(self.engine.catalog, message)
-        absent = missing_skus(self.engine.catalog, message) if not records else []
+        absent = missing_skus(self.engine.catalog, message) if direct_lookup(message) and not records else []
         if absent and not re.search(r"альтернатив|аналог|замен", message, re.I):
             progress("get_product")
             codes = ", ".join(absent)
@@ -1151,7 +1425,7 @@ class Runtime:
         scope = requested_scope(message) if strict_vendor and not explicit_quote and not home_scope else None
         if not explicit_quote and not needs_goal:
             refinement = create_refinement(home_only=home_scope)
-        if scope:
+        if scope and not asks_compatibility(message) and message.count("?") <= 1:
             progress("search_products")
             sized = shortlist(self.engine.catalog, strict_vendor, scope, trace=trace if tracing else None, question=message)
             if sized:
@@ -1167,6 +1441,9 @@ class Runtime:
                        record=True, compact=True)
                 return
         candidates = self.discovery.find(message) if not explicit_quote and not needs_goal and not asks_compatibility(message) else []
+        seeds = list({**{row["offer_id"]: row for row in links}, **exact_seeds}.values())
+        if seeds:
+            candidates = seeds + candidates
         if continuation and context.get("ids"):
             for key in context["ids"]:
                 row = self.engine.get_offer(key)
@@ -1181,8 +1458,16 @@ class Runtime:
         prior_quote_ids = {str(row["offer_id"]) for row in self.quote_contexts.get(session_id, {}).get("rows", [])}
 
         def authorize_tool(name, arguments):
-            if strict_vendor and isinstance(arguments, dict) and name in {"search_products", "get_license_variants"}:
-                arguments["vendor"] = strict_vendor
+            if isinstance(arguments, dict) and name in {"search_products", "get_license_variants"}:
+                if strict_vendor:
+                    arguments["vendor"] = strict_vendor
+                availability_request = f"{requirements_history if continuation else ''} {message}"
+                if arguments.get("available") is True and not re.search(
+                        r"в наличии|только доступн|доступн\w* к покупке", availability_request, re.I):
+                    arguments.pop("available", None)
+                elif arguments.get("available") is False and not re.search(
+                        r"только (?:недоступн|отсутствующ)|нет в наличии|без наличия", availability_request, re.I):
+                    arguments.pop("available", None)
             if name == "get_product_page":
                 return isinstance(arguments, dict) and arguments.get("offer_id") in known
             if name != "prepare_quote":
@@ -1190,20 +1475,36 @@ class Runtime:
             entries = arguments.get("items") if isinstance(arguments, dict) else None
             if not explicit_quote or not isinstance(entries, list) or not entries:
                 return False
+            requested_lines = quote_lines(list(exact_seeds.values()), message) if len(exact_seeds) > 1 else []
+            if len(entries) > 1 or len(exact_seeds) > 1:
+                expected = {line["offer_id"]: line["quantity"] for line in requested_lines}
+                return bool(expected and len(entries) == len(expected) and all(
+                    isinstance(item, dict) and expected.get(item.get("offer_id")) == item.get("quantity")
+                    for item in entries))
             for item in entries:
                 if not isinstance(item, dict):
                     return False
                 key, qty = str(item.get("offer_id")), item.get("quantity")
-                if key not in (known.keys() | prior_quote_ids) or type(qty) is not int or qty not in quantities:
+                if key not in (known.keys() | prior_quote_ids) or type(qty) is not int:
+                    return False
+                if exact_seeds and key not in exact_seeds:
                     return False
                 row = self.engine.get_offer(key)
-                if not row or qty not in sale_units and not individually_licensed(row):
+                if not row or qty != quote_sale_units(row, message):
+                    return False
+                if compound_quote and asks_compatibility(message) and checks.get(key) != {"match"}:
                     return False
             return True
 
         class SessionTools:
             def run(inner, name, arguments):
-                return self.tools.run(name, arguments, discount_bps=discount_bps if name == "prepare_quote" else 0)
+                result = self.tools.run(name, arguments, discount_bps=discount_bps if name == "prepare_quote" else 0)
+                if (name == "search_products" and arguments.get("intent") == "product"
+                        and arguments.get("vendor") and not strict_vendor and result.get("status") in {"no_match", "constraints_mismatch"}):
+                    retry = {key: value for key, value in arguments.items() if key != "vendor"}
+                    trace("tool_start", tool=name, arguments=retry, reason="unconfirmed_vendor")
+                    result = self.tools.run(name, retry)
+                return result
 
         agent.tool_guard = authorize_tool
         original_tools = agent.tool_specs
@@ -1211,9 +1512,12 @@ class Runtime:
         agent.tools = SessionTools()
         if not explicit_quote:
             agent.tool_specs = [spec for spec in original_tools if spec["function"]["name"] != "prepare_quote"]
+        model_failed = False
         try:
             answer = agent.ask(message, catalog_candidates=candidates)
-        except AgentError:
+        except AgentError as error:
+            model_failed = True
+            SEARCH_LOG.warning("Chat model failed: %s", error)
             answer = CLARIFICATION_FALLBACK if needs_goal else INCOMPLETE_ANSWER
             agent.history.append([{"role": "user", "content": message}, {"role": "assistant", "content": answer}])
         except ValueError as error:
@@ -1224,19 +1528,42 @@ class Runtime:
             agent.tool_guard = None
             agent.tool_specs = original_tools
             agent.tools = original_runner
+        result = agent.semantic_result
+        if (compound_quote and not quote_attachment and result and exact_seeds
+                and not asks_compatibility(message) and not invoice_requested(message)):
+            verified_lines = (quote_lines(list(exact_seeds.values()), message) if len(exact_seeds) > 1 else
+                              [{**row, "quantity": qty} for row in exact_seeds.values()
+                               if (qty := quote_sale_units(row, message)) is not None and valid_quantity(row, qty)])
+            if verified_lines:
+                _, quote_attachment = self.finish_quote(session_id, message, verified_lines)
         if quote_attachment:
             summary = "Приложил коммерческое предложение по шаблону Softline."
             if any(item["supply_unconfirmed"] for item in quote_attachment["items"]):
                 summary += " Поставку отмеченных позиций подтверждает менеджер."
-            finish(Consultation(intent="quote", status="ready", next_action="show_quote", summary=summary))
+            if result and compound_quote:
+                summary = f"{result.summary} {summary}"
+                result = result.model_copy(update={"summary": summary, "next_action": "show_quote"})
+            else:
+                result = Consultation(intent="quote", status="ready", next_action="show_quote", summary=summary)
+            finish(result)
             return
-        result = agent.semantic_result
+        if (result and result.next_action == "request_operator" and not OPERATOR_REFUSAL.search(message)
+                and re.search(r"\b(?:оператор|специалист|менеджер|человек)\w*\b", message, re.I)):
+            self.create_handoff(session_id, "customer_requested", "Клиент запросил специалиста.")
+            emit("saved", {"state": self.operations.conversation(session_id)["state"]})
+            return
+        if result is None and answer == INCOMPLETE_ANSWER and not explicit_quote:
+            result = office_bundle_followup(message)
         if result is None:
             matching = [row["offer_id"] for row in cited(answer, known)]
             groups = [OfferGroup(role="Позиции из каталога", relation="candidate", offer_ids=matching)] if matching else []
             result = Consultation(intent="solution_search", status="provisional", groups=groups,
-                                  summary=answer if answer != INCOMPLETE_ANSWER else
-                                  "Уточните задачу и обязательные требования, чтобы проверить подходящие варианты.")
+                                  summary=("Не удалось получить ответ от модели. Попробуйте отправить запрос ещё раз."
+                                           if model_failed and answer == INCOMPLETE_ANSWER else answer))
+        if invoice:
+            result = result.model_copy(update={"summary": (
+                f"{result.summary}\n\nВ этом чате счёт на оплату оформляет специалист."
+            ), "next_action": "offer_operator"})
         finish(result)
 
     def reset(self, session_id):
@@ -1298,6 +1625,12 @@ def shutdown():
         runtime.feed_refresh.stop.set()
 
 
+@app.get("/health")
+def health():
+    return {"status": "ok", "search": "hybrid" if runtime.engine.semantic_enabled else "lexical",
+            "feed_date": runtime.meta.get("feed_date"), "model": runtime.model_name}
+
+
 @app.get("/api/meta")
 def meta(http: Request, response: WebResponse, new: bool = False):
     session_id = None if new else _unsign(http.cookies.get(CLIENT_COOKIE), "client")
@@ -1315,23 +1648,26 @@ async def chat(request: ChatRequest, http: Request):
     store = runtime.operations
     if not request.message.strip():
         raise HTTPException(422, "Введите сообщение.")
+    explicit = operator_requested(request.message)
+    inflight = getattr(runtime, "inflight", None)
+    if not explicit and inflight is not None and (sid in inflight or len(inflight) >= runtime.max_pending):
+        raise HTTPException(429, "Дождитесь текущего ответа или повторите запрос через несколько секунд.")
     message_id = store.append_message(sid, "user", request.message, client_message_id=request.client_message_id)
     if message_id is None:
         raise HTTPException(409, "Начните новый диалог.")
     conversation = store.conversation(sid)
-    explicit = (OPERATOR_REQUEST.search(request.message) or re.search(
-        r"^(?:хочу|можно|нужен|дайте)\s+(?:поговорить\s+с\s+)?(?:жив\w+\s+)?(?:оператор|человек|специалист)\w*", request.message.strip(), re.I))
-    if explicit and re.search(r"\bне\s+(?:подключ|соедини|переключ|переда|позови)", request.message, re.I):
-        explicit = False
     if message_id and explicit:
         runtime.create_handoff(sid, "customer_requested", "Клиент запросил специалиста.")
     if not message_id or explicit or conversation["state"] != "AI_ACTIVE":
         async def saved():
-            yield 'event: saved\ndata: {}\n\nevent: end\ndata: {}\n\n'
+            data = json.dumps({"state": store.conversation(sid)["state"]})
+            yield f'event: saved\ndata: {data}\n\nevent: end\ndata: {{}}\n\n'
         return StreamingResponse(saved(), media_type="text/event-stream")
     version = conversation["version"]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    if inflight is not None:
+        inflight.add(sid)
 
     def emit(kind, data):
         loop.call_soon_threadsafe(queue.put_nowait, (kind, data))
@@ -1350,10 +1686,13 @@ async def chat(request: ChatRequest, http: Request):
                         emit("saved", {})
                         return
                 emit(kind, data)
-            runtime.run_turn(sid, request.message, publish)
+            with model_context(conversation_id=sid, channel="client"):
+                runtime.run_turn(sid, request.message, publish)
         except Exception as error:  # surface unexpected failures to the client instead of hanging
             emit("error", {"message": f"Внутренняя ошибка: {type(error).__name__}"})
         finally:
+            if inflight is not None:
+                loop.call_soon_threadsafe(inflight.discard, sid)
             emit("end", {})
 
     loop.run_in_executor(runtime.pool, work)
@@ -1382,9 +1721,16 @@ def reset(request: ResetRequest, http: Request):
 def prepare_pdf_quote(arguments):
     session_id = arguments.pop("session_id", None)
     expected = arguments.pop("expected_prices", None)
-    result = runtime.tools.run("prepare_quote", arguments, discount_bps=runtime.discounts.get(session_id, 0))
+    discount = runtime.discount_for(session_id, arguments["items"])
+    result = runtime.tools.run("prepare_quote", arguments, discount_bps=discount)
     if result.get("error"):
         return result
+    state = runtime.operations.purchase_state(session_id) if session_id else None
+    if state and state.get("discount") and not discount:
+        state["discount"] = None
+        runtime.operations.save_purchase_state(session_id, state)
+        runtime.discounts.pop(session_id, None)
+        return {"error": "price_changed", "items": result["items"]}
     if expected is not None:
         current = {item["offer_id"]: item["price_minor"] for item in result["items"]}
         if current != expected:
@@ -1417,13 +1763,22 @@ async def get_quote_pdf(token: str, http: Request):
 @app.post("/api/estimate")
 async def estimate(request: EstimateRequest, http: Request):
     _client_session(http, request.session_id)
+    def calculate():
+        result = runtime.estimate_quantity(request.offer_id, request.quantity)
+        if result is None:
+            return None
+        record, price = result
+        discount = runtime.discount_for(request.session_id, [
+            {"offer_id": record["offer_id"], "quantity": price["quantity"]},
+        ])
+        return {**card(record, True), "estimate": apply_discount(price, discount),
+                "limits": quantity_limits(record)}
+
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(runtime.pool, runtime.estimate_quantity, request.offer_id, request.quantity)
+    result = await loop.run_in_executor(runtime.pool, calculate)
     if result is None:
         raise HTTPException(422, "Для этого количества нет подтверждённой цены или подходящего лицензионного диапазона.")
-    record, price = result
-    return {**card(record, True), "estimate": apply_discount(price, runtime.discounts.get(request.session_id, 0)),
-            "limits": quantity_limits(record)}
+    return result
 
 
 @app.post("/api/quote")

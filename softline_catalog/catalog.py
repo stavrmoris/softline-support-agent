@@ -9,13 +9,13 @@ import unicodedata
 import zlib
 
 from .images import image_database
-from .licensing import covers
+from .licensing import COVERAGE_FIELDS, covers
 
 DATABASE = Path(__file__).with_name("catalog.sqlite3")
 SUMMARY = "offer_id, sku, group_id, name, vendor, category_id, url, price_minor, currency, available, params"
 SEARCH_PARAMS = {
     "Версия", "Тип лицензии", "Срок действия", "Совместимая архитектура/платформа",
-    "К-во пользователей до", "К-во узлов", "Тип организации", "Тип поставки",
+    "К-во пользователей до", "К-во узлов", "Тип организации", "Тип поставки", "Компоненты пакетов",
 }
 
 
@@ -40,7 +40,7 @@ class Catalog:
         self.db = sqlite3.connect(uri, uri=True)
         self.db.row_factory = sqlite3.Row
         self.db.create_function("normalize", 1, lambda value: normalize(value or ""), deterministic=True)
-        self.db.create_function("license_covers", 6, self._license_covers)
+        self.db.create_function("license_covers", 7, self._license_covers)
         self.quantity_rejections = None
         self.images = None
         images_path = image_database(self.database)
@@ -62,8 +62,8 @@ class Catalog:
     def metadata(self):
         return dict(self.db.execute("SELECT key, value FROM metadata"))
 
-    def _license_covers(self, offer_id, name, params, description, quantity, dimension):
-        product = {"name": name, "params": json.loads(params),
+    def _license_covers(self, offer_id, name, params, description, sales_notes, quantity, dimension):
+        product = {"name": name, "params": json.loads(params), "sales_notes": sales_notes,
                    "description": zlib.decompress(description).decode("utf-8") if description else ""}
         matched = covers(product, quantity, dimension)
         if not matched and self.quantity_rejections is not None and len(self.quantity_rejections) < 100:
@@ -81,14 +81,14 @@ class Catalog:
         return values
 
     def search(self, query, *, vendor=None, category_id=None, available=None,
-               max_price_minor=None, currency="RUB", filters=None, min_users=None, min_nodes=None, limit=8):
+               max_price_minor=None, currency="RUB", filters=None, limit=8, **coverage):
         """All terms must match. Filters are exact normalized parameter values."""
         limit = max(1, min(limit, 50))
         normalized = normalize(query)
         terms = list(dict.fromkeys(re.findall(r"[^\W_]+", normalized)))[:16]
         where, args = self.filter_sql(vendor=vendor, category_id=category_id, available=available,
                                       max_price_minor=max_price_minor, currency=currency, filters=filters,
-                                      min_users=min_users, min_nodes=min_nodes)
+                                      **coverage)
         columns = ", ".join("o." + col for col in SUMMARY.split(", "))
         if normalized:
             exact = self.db.execute(
@@ -115,7 +115,7 @@ class Catalog:
 
     @staticmethod
     def filter_sql(*, vendor=None, category_id=None, category_ids=None, available=None,
-                   max_price_minor=None, currency="RUB", filters=None, min_users=None, min_nodes=None):
+                   max_price_minor=None, currency="RUB", filters=None, **coverage):
         conditions, args = [], []
         for column, value in (("vendor_key", None if vendor is None else normalize(vendor)),
                               ("category_id", category_id), ("available", available)):
@@ -133,12 +133,15 @@ class Catalog:
                 "EXISTS (SELECT 1 FROM json_each(o.params_norm, ?) WHERE value = ?)"
             )
             args.extend(("$." + json.dumps(normalize(key), ensure_ascii=False), normalize(value)))
-        for dimension, requested in (("users", min_users), ("nodes", min_nodes)):
+        for key, requested in coverage.items():
+            if key not in COVERAGE_FIELDS:
+                raise ValueError(f"Unknown coverage filter: {key}")
+            dimension = COVERAGE_FIELDS[key]
             if requested is None:
                 continue
             if type(requested) is not int or requested < 1:
                 raise ValueError(f"Requested {dimension} must be a positive integer")
-            conditions.append("license_covers(o.offer_id, o.name, o.params, o.description, ?, ?)")
+            conditions.append("license_covers(o.offer_id, o.name, o.params, o.description, o.sales_notes, ?, ?)")
             args.extend((requested, dimension))
         return "".join(" AND " + condition for condition in conditions), args
 

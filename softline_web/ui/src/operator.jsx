@@ -248,7 +248,7 @@ function TicketKnowledge({base, openLibrary}) {
   const status = item?.status;
   useEffect(() => {
     if (status === "ready" && proposed.current?.getClientRects().length)
-      proposed.current.scrollIntoView({block: "nearest"});
+      proposed.current.scrollIntoView({block: "nearest", behavior: scrollBehavior()});
   }, [status]);
   async function extract() {
     setBusy(true); setError("");
@@ -314,6 +314,51 @@ function KnowledgeLibrary({selection, close}) {
   </dialog>;
 }
 
+function scrollBehavior() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+}
+
+function useConversationScroll(lastId, pending, messageSelector) {
+  const ref = useRef(null);
+  const follow = useRef(true);
+  const initialized = useRef(false);
+  const scrollTarget = useRef(null);
+
+  useEffect(() => {
+    const pane = ref.current;
+    if (!pane || (lastId == null && !pending) || !follow.current) return;
+    const first = !initialized.current;
+    initialized.current = true;
+    const frame = requestAnimationFrame(() => {
+      const newest = messageSelector && !pending && pane.querySelector(`${messageSelector}:last-of-type`);
+      const top = newest && newest.offsetHeight > pane.clientHeight
+        ? pane.scrollTop + newest.getBoundingClientRect().top - pane.getBoundingClientRect().top
+        : pane.scrollHeight;
+      const target = Math.max(0, Math.min(top, pane.scrollHeight - pane.clientHeight));
+      scrollTarget.current = Math.abs(target - pane.scrollTop) > 1 ? target : null;
+      pane.scrollTo({top: target, behavior: first ? "instant" : scrollBehavior()});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [lastId, pending, messageSelector]);
+
+  function trackScroll(event) {
+    const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
+    if (scrollTarget.current !== null) {
+      if (Math.abs(scrollTop - scrollTarget.current) > 2) return;
+      scrollTarget.current = null;
+    }
+    follow.current = scrollHeight - scrollTop - clientHeight < 48;
+  }
+
+  function takeScrollControl(event) {
+    scrollTarget.current = null;
+    trackScroll(event);
+  }
+
+  const handlers = {onScroll: trackScroll, onWheel: takeScrollControl, onPointerDown: takeScrollControl};
+  return [ref, handlers, follow];
+}
+
 function Ticket({id, AnswerBlocks, changed, openPublic, openLibrary}) {
   const base = `/api/operator/handoffs/${id}`;
   const [data, detailError, reload] = usePoll(base);
@@ -324,13 +369,15 @@ function Ticket({id, AnswerBlocks, changed, openPublic, openLibrary}) {
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [pendingQuestion, setPendingQuestion] = useState(null);
   const replyInput = useRef(null);
-  const publicScroll = useRef(null);
-  const privateScroll = useRef(null);
   const lastPublic = data?.messages.at(-1)?.id;
   const lastPrivate = thread?.at(-1)?.id;
-  useEffect(() => {if (publicScroll.current) publicScroll.current.scrollTop = publicScroll.current.scrollHeight;}, [lastPublic]);
-  useEffect(() => {if (privateScroll.current) privateScroll.current.scrollTop = privateScroll.current.scrollHeight;}, [lastPrivate, asking]);
+  const waitingForReply = !!pendingQuestion && !thread?.some(row =>
+    row.author_role === "assistant" && row.id > pendingQuestion.after);
+  const [publicScroll, trackPublic] = useConversationScroll(lastPublic);
+  const [privateScroll, trackPrivate, followPrivate] =
+    useConversationScroll(lastPrivate, waitingForReply, ".copilot-assistant");
 
   async function action(suffix, body = {}) {
     setSending(true); setError("");
@@ -339,9 +386,11 @@ function Ticket({id, AnswerBlocks, changed, openPublic, openLibrary}) {
     finally {setSending(false);}
   }
   async function ask() {
+    followPrivate.current = true;
+    setPendingQuestion({text: question, after: lastPrivate ?? 0});
     setAsking(true); setCopilotError("");
     try {await api(base + "/copilot", {message: question}); setQuestion(""); reloadThread();}
-    catch (failure) {setCopilotError(failure.message);}
+    catch (failure) {setPendingQuestion(null); setCopilotError(failure.message);}
     finally {setAsking(false);}
   }
   if (!data) return <p className="operator-empty" role="status">{detailError || "Загружаем обращение…"}</p>;
@@ -364,7 +413,7 @@ function Ticket({id, AnswerBlocks, changed, openPublic, openLibrary}) {
       <header><div><h2>Обращение #{id.slice(0, 8)}</h2>{!active && <p className="muted">{statusLabel[status]}</p>}</div>
         {active && data.ticket.accepted_at && <ActiveTimer acceptedAt={data.ticket.accepted_at}/>}
         {status === "waiting" && <button className="solid-pill" disabled={sending} onClick={async () => {if (await action("/accept")) changed("mine");}}>Принять обращение</button>}</header>
-      <div className="operator-scroll" role="log" aria-label="Диалог с клиентом" ref={publicScroll}>
+      <div className="operator-scroll" role="log" aria-label="Диалог с клиентом" ref={publicScroll} {...trackPublic}>
         {data.messages.map(row => <PublicText key={row.id} role={row.role} name={row.name} text={row.text}>
           {row.answer?.quote?.pdf_url && <a href={row.answer.quote.pdf_url}>Скачать КП · PDF</a>}
           {row.answer?.presentation?.blocks && <AnswerBlocks blocks={row.answer.presentation.blocks}
@@ -388,19 +437,20 @@ function Ticket({id, AnswerBlocks, changed, openPublic, openLibrary}) {
     </section>
     <section className="operator-section operator-copilot">
       <header><div><h2><Solar name="sparkles"/> AI Copilot</h2><p className="muted">Приватный чат специалиста</p></div></header>
-      <div className="operator-scroll" role="log" aria-label="Приватная переписка" ref={privateScroll}>
+      <div className="operator-scroll" role="log" aria-label="Приватная переписка" ref={privateScroll} {...trackPrivate}>
         {!thread?.some(row => row.kind === "opening") && !threadError &&
           <p className="copilot-thinking" role="status"><Solar name="sparkles"/>Читаю обращение и готовлю первый совет…</p>}
         {thread?.map(row => <CopilotTurn key={row.id} row={row} insert={insert}/>)}
         {(status === "resolved" || status === "returned") && <TicketKnowledge base={`${base}/knowledge`} openLibrary={openLibrary}/>}
-        {asking && <>
-          <CopilotTurn row={{author_role: "user", content: question}}/>
+        {waitingForReply && <>
+          {!thread?.some(row => row.author_role === "user" && row.id > pendingQuestion.after) &&
+            <CopilotTurn row={{author_role: "user", content: pendingQuestion.text}}/>}
           <p className="copilot-thinking" role="status"><Solar name="sparkles"/>Готовлю ответ…</p>
         </>}
       </div>
       <footer>
         {(copilotError || threadError) && <p role="alert">{copilotError || threadError}</p>}
-        {status !== "waiting" && <Composer label="Спросить Copilot" value={question} setValue={setQuestion} onSend={ask} disabled={asking}/>}
+        {status !== "waiting" && <Composer label="Спросить Copilot" value={question} setValue={setQuestion} onSend={ask} disabled={asking || waitingForReply}/>}
       </footer>
     </section>
   </>;
