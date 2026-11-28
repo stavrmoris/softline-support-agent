@@ -1,45 +1,148 @@
 # Softline Support Agent
 
-Веб-чат для консультаций по каталогу Softline, расчёта стоимости и формирования PDF-КП. В проект входят кабинет оператора, база знаний, поиск по товарному фиду и отдельная демонстрационная витрина.
+**ИИ-консультант по каталогу Softline с передачей диалога живому специалисту.** Прототип конкурса «ИИкузница».
 
-## Запуск из свежего клона
+Покупатель описывает задачу обычным языком. Агент ищет продукты в каталоге, сверяет редакции и условия лицензирования, показывает варианты и считает стоимость на нужное количество. Клиент может подготовить черновик коммерческого предложения в PDF прямо в чате. Когда данных для ответа недостаточно, агент предлагает подключить специалиста и передаёт ему переписку.
 
-Нужны Python 3.11 с SQLite FTS5 и Node.js 20.19+ или 22.12+.
+[Быстрый старт](#быстрый-старт) · [Демо-сценарий](#демо-сценарий) · [Архитектура](#архитектура) · [Тесты](#тесты)
+
+## Что умеет проект
+
+| Сценарий | Как это работает |
+| --- | --- |
+| **Подбор лицензий** | Поиск по задаче, названию или артикулу. Агент учитывает вендора, срок и диапазон лицензии, показывает подтверждённые позиции и рассчитывает стоимость. |
+| **Сравнение и КП** | Клиент сравнивает варианты, уточняет количество и формирует PDF с позициями, суммами и реквизитами. |
+| **Передача специалисту** | Оператор принимает обращение из очереди и отвечает клиенту в том же диалоге. Переписка сохраняется при обновлении страницы. |
+| **Приватный Copilot** | Помогает оператору разобраться в обращении, проверить сведения и подготовить черновик ответа. Черновик можно вставить в поле публичного ответа и отредактировать перед отправкой. |
+| **Пополнение базы знаний** | Copilot предлагает обобщить полезный ответ из завершённой консультации. Оператор проверяет текст и область применения. После публикации агент может найти запись в следующих диалогах. |
+
+## Быстрый старт
+
+Нужны **Python 3.11** с SQLite FTS5, **Node.js 20.19+ или 22.12+**, npm и доступ к API модели, совместимому с Chat Completions. Команды рассчитаны на macOS или Linux и выполняются из корня репозитория.
+
+### 1. Установить зависимости
 
 ```sh
+git clone https://github.com/stavrmoris/softline-support-agent.git
+cd softline-support-agent
+
 python3.11 -m venv softline_catalog/.venv
-softline_catalog/.venv/bin/python -m pip install -r softline_catalog/requirements-search.txt -r softline_web/requirements.txt
+softline_catalog/.venv/bin/python -m pip install \
+  -r softline_catalog/requirements-search.txt \
+  -r softline_web/requirements.txt
+
 npm --prefix softline_web/ui ci
 npm --prefix softline_web/ui run build
 ```
 
-Подготовьте ONNX-модель и токенизатор по [инструкции каталога](softline_catalog/README.md#установка-и-обновление). Для первого запуска соберите локальный снимок. Если есть готовый каталог, скопируйте `catalog.sqlite3`, `catalog.images.sqlite3` и совместимый `semantic.npz` в `softline_catalog/`.
+### 2. Подготовить каталог
+
+Скачайте квантованную модель multilingual E5 Small и токенизатор. В [инструкции каталога](softline_catalog/README.md#установка-и-обновление) указана закреплённая версия файлов. Разместите их как `softline_catalog/models/e5-small/model.onnx` и `softline_catalog/models/e5-small/tokenizer.json`.
+
+Если у вас есть готовый снимок, скопируйте `catalog.sqlite3`, `catalog.images.sqlite3` и совместимый `semantic.npz` в `softline_catalog/`. Если снимка нет, соберите его из фида Softline:
 
 ```sh
-softline_feed_tmp=$(mktemp -d)
-curl --fail --show-error --silent https://store.softline.ru/feeds/Mindbox.yml.gz -o "$softline_feed_tmp/Mindbox.yml.gz"
-gzip -dc "$softline_feed_tmp/Mindbox.yml.gz" > "$softline_feed_tmp/Mindbox.xml"
-softline_catalog/.venv/bin/python -m softline_catalog.build_index "$softline_feed_tmp/Mindbox.xml"
-softline_catalog/.venv/bin/python -m softline_catalog.images "$softline_feed_tmp/Mindbox.xml"
+softline_feed_dir=$(mktemp -d)
+curl -fLsS https://store.softline.ru/feeds/Mindbox.yml.gz \
+  -o "$softline_feed_dir/catalog.xml.gz"
+gzip -dc "$softline_feed_dir/catalog.xml.gz" > "$softline_feed_dir/catalog.xml"
+
+softline_catalog/.venv/bin/python -m softline_catalog.build_index "$softline_feed_dir/catalog.xml"
+softline_catalog/.venv/bin/python -m softline_catalog.images "$softline_feed_dir/catalog.xml"
 softline_catalog/.venv/bin/python -m softline_catalog.semantic
 ```
 
-Задайте `SOFTLINE_LLM_API_KEY` в окружении или используйте локальную конфигурацию NSU в OpenCode. По умолчанию веб-сервис использует `qwen3.8-flash-next`. Для другого провайдера задайте `SOFTLINE_LLM_BASE_URL` и `SOFTLINE_LLM_MODEL`.
+Если есть база каталога, но нет совместимого `semantic.npz`, выполните последнюю команду. Готовые базы, индекс и веса модели хранятся локально.
+
+### 3. Настроить модель и войти в кабинет
+
+Создайте в корне файл `.env` и заполните ключ и пароль. Кавычки нужны для значений с пробелами. Файл исключён из Git.
+
+```dotenv
+SOFTLINE_LLM_BASE_URL=https://deepcode.ci.nsu.ru/api
+SOFTLINE_LLM_MODEL=qwen3.8-flash-next
+SOFTLINE_LLM_API_KEY=''
+
+SOFTLINE_OPERATOR_LOGIN=operator
+SOFTLINE_OPERATOR_PASSWORD=''
+SOFTLINE_OPERATOR_NAME='Специалист Softline'
+SOFTLINE_OPERATIONS_DB=softline_web/data/operations.sqlite3
+
+SOFTLINE_FEED_REFRESH_HOURS=0
+PORT=8765
+```
+
+Для другого провайдера укажите его базовый URL, имя модели и ключ. Если ключ оставлен пустым при использовании NSU, скрипт попробует взять его из локальной конфигурации OpenCode. Для локального сервера модели без ключа задайте его URL и модель, затем используйте `sh softline_web/run.sh --local` вместо обычной команды запуска.
 
 ```sh
+set -a
+. ./.env
+set +a
+
 sh softline_web/run.sh
 ```
 
-- [Клиентский чат](http://127.0.0.1:8765/)
-- [Кабинет оператора](http://127.0.0.1:8765/operator) и [настройка учётной записи](softline_web/README_OPERATOR.md)
-- [Демонстрационная витрина](softline_store_demo/README.md)
-- [База знаний](softline-knowledge-base/README.md)
+| Интерфейс | Где открыть |
+| --- | --- |
+| Клиентский чат | [127.0.0.1:8765](http://127.0.0.1:8765/) |
+| Кабинет оператора | [127.0.0.1:8765/operator](http://127.0.0.1:8765/operator) |
+| Проверка API | [127.0.0.1:8765/api/meta](http://127.0.0.1:8765/api/meta) |
+| Демо-витрина | [127.0.0.1:8780](http://127.0.0.1:8780/) после запуска отдельного сервера |
 
-После запуска веб-сервис проверяет фид каждые восемь часов. Интервал задаётся через `SOFTLINE_FEED_REFRESH_HOURS`. Операционная база создаётся локально при первом запуске.
+Аккаунт оператора создаётся при запуске с заполненными логином и паролем. В `/api/meta` видны имя модели и метаданные каталога. Доступ к самой модели проверяется запросом в чате.
 
-## Проверки
+**Витрина** использует тот же локальный каталог. Для её запуска откройте второй терминал в корне проекта и выполните `PORT=8780 python3 softline_store_demo/server.py`. [Подробнее о витрине](softline_store_demo/README.md)
+
+**Обновление каталога.** Значение `SOFTLINE_FEED_REFRESH_HOURS=0` фиксирует локальный снимок. Укажите `8`, чтобы проверять фид при старте и далее каждые восемь часов. При неудачном обновлении приложение продолжает работать с предыдущим снимком.
+
+## Демо-сценарий
+
+Откройте чат и кабинет оператора в двух разных профилях браузера.
+
+1. Спросите в чате: «Мне нужен Kaspersky для 50 компьютеров компании на год. Какие варианты есть и сколько они стоят?» Сверьте диапазон лицензии и итоговую стоимость в карточках с данными вашего снимка.
+2. Нажмите «Черновик КП» у подходящего предложения. Проверьте позиции и количество, сформируйте документ и скачайте PDF.
+3. Напишите в чате «Подключите специалиста, пожалуйста». Откройте обращение в очереди и примите его. Спросите Copilot, какие данные нужно уточнить, и отправьте клиенту отдельный публичный ответ.
+4. Закройте обращение. Если Copilot предложит запись для базы знаний, проверьте её и подтвердите публикацию. Затем задайте подходящий вопрос в новом клиентском диалоге. [Подробный сценарий работы оператора](softline_web/README_OPERATOR.md)
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    Client["Клиентский чат"] --> API["FastAPI"]
+    Operator["Кабинет оператора"] --> API
+    API --> Agent["Агент и приватный Copilot"]
+    Agent --> LLM["Chat Completions API"]
+    Agent --> Catalog["Каталог · SQLite FTS5 и E5"]
+    Agent --> Knowledge["База знаний Softline"]
+    API --> Storage["Операционная SQLite"]
+    Agent --> Storage
+    API --> PDF["Черновик КП в PDF"]
+```
+
+| Путь | Роль |
+| --- | --- |
+| [`softline_web/`](softline_web/) | HTTP API, клиентский чат и кабинет на React, очередь обращений, хранение диалогов и подготовка PDF. |
+| [`softline_agent/`](softline_agent/) | Диалог с моделью, инструменты поиска, проверки требований и база знаний. |
+| [`softline_catalog/`](softline_catalog/) | Импорт фида Mindbox, поиск, лицензионные диапазоны и обновление снимка. |
+| [`softline-knowledge-base/`](softline-knowledge-base/) | Статьи справки Softline. Опубликованные знания оператора хранятся в операционной SQLite. |
+| [`softline_store_demo/`](softline_store_demo/) | Демонстрационная витрина с данными из локального каталога. |
+
+Модель ведёт диалог и выбирает инструменты. Сервер проверяет артикулы и допустимые количества по каталогу и считает суммы в копейках. Диалоги, обращения и PDF живут в операционной SQLite отдельно от товарного снимка.
+
+## Тесты
+
+Из корня проекта после установки зависимостей:
 
 ```sh
 softline_catalog/.venv/bin/python -m unittest discover -s softline_web -q
 softline_catalog/.venv/bin/python -m unittest softline_agent.test_agent softline_catalog.test_refresh -q
+npm --prefix softline_web/ui run build
 ```
+
+Для тестов поиска и подбора нужен локальный каталог. Работу с конкретным провайдером модели проверьте отдельно по демо-сценарию.
+
+## Границы прототипа
+
+- Цены и наличие относятся к загруженному снимку. Условия поставки подтверждаются при оформлении.
+- В чате формируется черновик коммерческого предложения. Счёт и договор оформляет специалист.
+- Функциональные различия и совместимость зависят от доступной документации. При нехватке данных агент может задать уточняющий вопрос или предложить специалиста.
