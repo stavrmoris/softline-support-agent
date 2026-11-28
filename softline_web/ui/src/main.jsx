@@ -330,7 +330,7 @@ function EstimateCalculator({initialRow, openQuote, sessionId}) {
   </form>;
 }
 
-function AnswerBlocks({blocks, products, selected, onToggle, openQuote, sendPrompt, allowFollowup, sessionId, requestOperator}) {
+function AnswerBlocks({blocks, products, selected, onToggle, openQuote, sendPrompt, allowFollowup, sessionId}) {
   const byId = new Map(products.map(product => [product.offer_id, product]));
   return blocks.map(block => {
     const rows = block.ids?.map(id => byId.get(id)).filter(Boolean);
@@ -396,8 +396,6 @@ function AnswerBlocks({blocks, products, selected, onToggle, openQuote, sendProm
         </section>;
       case "question":
         return <p className="answer-note" key={block.type}>{block.title}</p>;
-      case "operator_action":
-        return allowFollowup && requestOperator && <button className="outline-pill" key={block.type} onClick={requestOperator}>Подключить специалиста</button>;
       case "checklist":
         return <section className="answer-section" key={block.type}><h3>{block.title}</h3>
           <div className="answer-panel answer-checklist">{block.items.map(item =>
@@ -419,6 +417,21 @@ function AnswerBlocks({blocks, products, selected, onToggle, openQuote, sendProm
   });
 }
 
+function OperatorHandoff({onClick}) {
+  return <div className="answer-handoff">
+    <button type="button" className="button button-primary answer-handoff-button" onClick={onClick}>
+      <svg aria-hidden="true" className="solar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 13v-2a8 8 0 0 1 16 0v2M20 17a4 4 0 0 1-4 4h-4"/>
+        <rect x="3" y="11" width="5" height="7" rx="2"/>
+        <rect x="16" y="11" width="5" height="7" rx="2"/>
+      </svg>
+      Подключить специалиста
+    </button>
+    <p>Специалист увидит переписку и ответит в этом чате.</p>
+  </div>;
+}
+
 function ChatMessage({selected, onToggle, openQuote, sendPrompt, busy, sessionId, requestOperator}) {
   const message = useAuiState(state => state.message);
   const isLast = useAuiState(state => state.thread.messages.at(-1)?.id === state.message.id);
@@ -430,14 +443,19 @@ function ChatMessage({selected, onToggle, openQuote, sendPrompt, busy, sessionId
     {type: "products", ids: products.map(row => row.offer_id)},
     ...(details.presentation?.compare ? [{type: "comparison", ids: products.map(row => row.offer_id)}] : []),
   ];
-  const blockProps = {products, selected, onToggle, openQuote, sendPrompt, allowFollowup: isLast && !busy, sessionId, requestOperator};
-  const answerIndex = blocks.findIndex(block => block.type === "answer");
-  const front = isCatalog && answerIndex > 0 ? blocks.slice(0, answerIndex) : [];
-  const rest = answerIndex < 0 ? blocks : blocks.slice(answerIndex + 1);
+  const allowFollowup = isLast && !busy;
+  const blockProps = {products, selected, onToggle, openQuote, sendPrompt, allowFollowup, sessionId};
+  const showHandoff = message.role === "assistant" && allowFollowup && requestOperator
+    && blocks.some(block => block.type === "operator_action");
+  const contentBlocks = blocks.filter(block => block.type !== "operator_action");
+  const answerIndex = contentBlocks.findIndex(block => block.type === "answer");
+  const front = isCatalog && answerIndex > 0 ? contentBlocks.slice(0, answerIndex) : [];
+  const rest = answerIndex < 0 ? contentBlocks : contentBlocks.slice(answerIndex + 1);
   if (details.publicRole) return <PublicText role={details.publicRole} name={details.name} text={text}/>;
   return <Message entry={{role: message.role, text, pending: message.status?.type === "running" && !text,
     error: details.error, step: details.step}}
     beforeText={front.length > 0 && <div className="answer-before-text"><AnswerBlocks blocks={front} {...blockProps}/></div>}>
+    {showHandoff && <OperatorHandoff onClick={requestOperator}/>}
     {details.quote?.pdf_url && <a className="quote-attachment" href={details.quote.pdf_url} download>
       <Solar name="document"/>
       <span><strong>Коммерческое предложение Softline</strong><small>PDF · черновик</small></span>

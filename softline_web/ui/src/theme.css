@@ -280,6 +280,23 @@ button.send .solar-icon { font-size: 19px; }
 .budget-metrics div { display: grid; gap: 2px; font-size: 13px; color: var(--quiet); }
 .budget-metrics strong { font-size: 18px; color: var(--ink); }
 .reply-tail { margin-top: 15px; }
+.answer-handoff {
+  display: grid; justify-items: start; gap: 9px; margin-top: 16px; padding: 14px 16px;
+  border: 1px solid #eddce0; border-radius: 15px; background: #fcf5f7;
+}
+.answer-handoff .answer-handoff-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  max-width: 100%; min-height: 50px; padding: 10px 17px;
+  border-radius: 11px; box-shadow: 0 3px 9px #a40e3029;
+  font-size: 15px; font-weight: 800; line-height: 1.35; text-align: center;
+}
+.answer-handoff-button .solar-icon { flex: 0 0 22px; width: 22px; height: 22px; }
+.answer-handoff-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.answer-handoff > p { margin: 0; color: var(--quiet); font-size: 13px; line-height: 1.4; }
+@media (max-width: 540px) {
+  .answer-handoff { padding: 12px; }
+  .answer-handoff .answer-handoff-button { width: 100%; }
+}
 .answer-followups { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; }
 .answer-followups button { display: flex; justify-content: space-between; gap: 12px; padding-inline: 13px; text-align: left; }
 .answer-sources { display: flex; flex-wrap: wrap; gap: 7px 13px; margin-top: 16px; color: var(--quiet); font-size: 12px; }
